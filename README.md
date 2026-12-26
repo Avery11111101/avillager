@@ -4,6 +4,9 @@
 
 ## 主要功能
 
+- **設定檔與多語言檔自動更新**：
+  - 內建 `lang/zh_TW.yml`（繁體中文，預設）與 `lang/en_US.yml`（英文），可於 `config.yml` 的 `language` 欄位切換。
+  - 插件更新後首次啟動或執行 `/avillager reload` 時，自動將 `config.yml` 與語言檔中新增的鍵值（含註解）合併補齊，完整保留你原有的設定數值、自訂翻譯與額外欄位；若無缺漏則不會改寫檔案。
 - **GitHub 自動更新（可選正式版／預先發布）**：
   - 自動從 GitHub Releases 抓取符合目前 Minecraft 版本（`26.3` / `26.4` / `26.4.1`）的最新 `.jar`。
   - 支援切換更新通道：`release`（正式版）、`prerelease`（預先發布）、`all`（最新不限類型）。
@@ -78,7 +81,7 @@
 | `/avillager dismiss [編號\|名稱\|all]` | 收回指定或全部隨從（各指令尾端可加 `@編號`） | `avillager.use` |
 | `/avillager mode <survival\|creative>` | 切換隨從生存／創造模式 | `avillager.admin` |
 | `/avillager update <check\|install\|channel> [release\|prerelease\|all]` | 檢查或從 GitHub 自動下載並刪除舊檔取代更新 | `avillager.admin` |
-| `/avillager reload` | 重新載入 `config.yml` | `avillager.admin` |
+| `/avillager reload` | 重新載入並自動補齊 `config.yml` 與語言檔 | `avillager.admin` |
 
 ## 建置方式
 
@@ -97,6 +100,11 @@ mvn -B package -Pmc26_4_1 -pl avillager-plugin -am -DskipTests
 產物位置：`avillager-plugin/target/`（`avillager-<版本>-mc26.3.jar`、`avillager-<版本>-mc26.4.jar`、`avillager-<版本>-mc26.4.1.jar`）。
 
 ## 更新日誌 (Changelog)
+
+### v0.1.0（設定檔與多語言檔自動合併更新）
+- 新增 `YamlAutoUpdater`：自動比對並補齊 `config.yml` 與語言檔缺少的新鍵值（保留原有設定值、自訂翻譯與註解；無缺漏則不改寫檔案）。
+- 新增 `LanguageManager` 與預設語言檔 `lang/zh_TW.yml`（繁體中文，預設）、`lang/en_US.yml`（英文），`config.yml` 新增 `language` 欄位並整合至啟動流程、`/avillager reload` 與更新提示。
+- 新增 `YamlAutoUpdaterTest` 與 `LanguageManagerTest`（含 `zh_TW` 與 `en_US` 鍵值一致性驗證）。
 
 ### v0.1.0（GitHub 自動更新、穩定性修正與 UX 強化）
 - 新增 GitHub 自動更新模組（`UpdateChannel`、`GitHubReleaseParser`、`UpdateStateStore`、`GitHubUpdater`、`UpdateNotifyListener`）：支援依 MC 版本篩選最新 `release` / `prerelease` / `all` 資產、啟動自動檢查、管理員登入通知，並以驗證後刪除舊 `.jar` 取代新檔的方式更新（相容 Windows 鎖檔重啟清除）。
