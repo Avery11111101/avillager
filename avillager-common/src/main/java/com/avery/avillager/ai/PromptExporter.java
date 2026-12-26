@@ -9,7 +9,7 @@ import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.Location;
 import org.bukkit.Material;
-import org.bukkit.entity.Villager;
+import org.bukkit.entity.LivingEntity;
 import org.bukkit.inventory.ItemStack;
 
 import java.util.EnumMap;
@@ -75,7 +75,7 @@ public final class PromptExporter {
                 ));
     }
 
-    private static String formatLocation(Villager entity) {
+    private static String formatLocation(LivingEntity entity) {
         if (entity == null) {
             return "實體離線或尚未載入";
         }
