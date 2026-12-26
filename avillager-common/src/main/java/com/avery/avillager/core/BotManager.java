@@ -413,8 +413,10 @@ public class BotManager {
         if (ownerUuid == null) return;
         if (loc == null) {
             selectionPos1ByOwner.remove(ownerUuid);
+            clearMineJob(ownerUuid);
         } else {
             selectionPos1ByOwner.put(ownerUuid, loc.getBlock().getLocation());
+            clearMineJobIfRegionChanged(ownerUuid);
         }
         for (BotInstance b : getBotsByOwner(ownerUuid)) {
             b.setPos1(loc == null ? null : loc.getBlock().getLocation());
@@ -425,11 +427,24 @@ public class BotManager {
         if (ownerUuid == null) return;
         if (loc == null) {
             selectionPos2ByOwner.remove(ownerUuid);
+            clearMineJob(ownerUuid);
         } else {
             selectionPos2ByOwner.put(ownerUuid, loc.getBlock().getLocation());
+            clearMineJobIfRegionChanged(ownerUuid);
         }
         for (BotInstance b : getBotsByOwner(ownerUuid)) {
             b.setPos2(loc == null ? null : loc.getBlock().getLocation());
+        }
+    }
+
+    private void clearMineJobIfRegionChanged(UUID ownerUuid) {
+        MineJob existing = mineJobByOwner.get(ownerUuid);
+        if (existing == null) {
+            return;
+        }
+        BlockRegion current = getSelectionRegion(ownerUuid);
+        if (current == null || !existing.getRegion().sameBounds(current)) {
+            clearMineJob(ownerUuid);
         }
     }
 

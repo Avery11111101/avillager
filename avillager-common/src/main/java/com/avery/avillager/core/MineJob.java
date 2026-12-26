@@ -25,10 +25,12 @@ public class MineJob {
 
     private final BitSet resolvedIndices = new BitSet();
     private final Map<Integer, UUID> claimedByBot = new HashMap<>();
+    private final Map<Integer, Long> deferredUntilMs = new HashMap<>();
     private final Set<UUID> activeWorkers = new HashSet<>();
 
     private int index = 0;
     private int minedCount = 0;
+    private int skippedProtectedCount = 0;
     private boolean paused = false;
     private boolean completed = false;
     private boolean completionNotified = false;
@@ -48,6 +50,8 @@ public class MineJob {
     public int getIndex() { return index; }
     public int getMinedCount() { return minedCount; }
     public void incrementMinedCount() { this.minedCount++; }
+    public int getSkippedProtectedCount() { return skippedProtectedCount; }
+    public void incrementSkippedProtectedCount() { this.skippedProtectedCount++; }
     public int getTotalCount() { return queue.size(); }
 
     public boolean isPaused() { return paused; }
@@ -65,6 +69,7 @@ public class MineJob {
         this.index = queue.size();
         this.resolvedIndices.set(0, queue.size());
         this.claimedByBot.clear();
+        this.deferredUntilMs.clear();
         this.activeWorkers.clear();
         return true;
     }
@@ -132,10 +137,68 @@ public class MineJob {
         if (blockIndex >= 0 && blockIndex < queue.size()) {
             resolvedIndices.set(blockIndex);
             claimedByBot.remove(blockIndex);
+            deferredUntilMs.remove(blockIndex);
         }
         while (index < queue.size() && resolvedIndices.get(index)) {
             index++;
         }
+    }
+
+    /**
+     * 將暫時無法挖掘（例如視線受阻）的方塊延後重試，避免永久跳過造成殘留。
+     */
+    public void deferBlock(int blockIndex, UUID botId, long cooldownMs) {
+        releaseClaim(blockIndex, botId);
+        if (blockIndex >= 0 && blockIndex < queue.size() && !resolvedIndices.get(blockIndex)) {
+            deferredUntilMs.put(blockIndex, System.currentTimeMillis() + Math.max(0L, cooldownMs));
+        }
+    }
+
+    public boolean isDeferred(int blockIndex) {
+        Long until = deferredUntilMs.get(blockIndex);
+        if (until == null) {
+            return false;
+        }
+        if (System.currentTimeMillis() >= until) {
+            deferredUntilMs.remove(blockIndex);
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * 重新開啟已標記完成但實際上仍殘留於世界中的方塊索引。
+     */
+    public void unresolveIndex(int blockIndex) {
+        if (blockIndex < 0 || blockIndex >= queue.size()) {
+            return;
+        }
+        resolvedIndices.clear(blockIndex);
+        deferredUntilMs.remove(blockIndex);
+        claimedByBot.remove(blockIndex);
+        if (blockIndex < index) {
+            index = blockIndex;
+        }
+        completed = false;
+        completionNotified = false;
+    }
+
+    /**
+     * 依 BlockRegion.toTopDownCoords() 的排列公式 O(1) 反查方塊座標對應的佇列索引。
+     */
+    public int indexOf(int x, int y, int z) {
+        if (x < region.getMinX() || x > region.getMaxX()
+                || y < region.getMinY() || y > region.getMaxY()
+                || z < region.getMinZ() || z > region.getMaxZ()) {
+            return -1;
+        }
+        int sizeX = region.getSizeX();
+        int sizeZ = region.getSizeZ();
+        int layer = region.getMaxY() - y;
+        int dx = x - region.getMinX();
+        int dz = z - region.getMinZ();
+        int idx = layer * (sizeX * sizeZ) + dx * sizeZ + dz;
+        return (idx >= 0 && idx < queue.size()) ? idx : -1;
     }
 
     public String formatProgress() {

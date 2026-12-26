@@ -124,12 +124,19 @@ public class MineAction implements BotTask {
         Block targetBlock = findNextTargetBlock(bot, world, owner);
         if (targetBlock == null) {
             if (job.isCompleted()) {
-                tempObstacles.restoreAll(villager, owner, cp, prot);
+                restoreNonRegionTempObstacles(villager, owner, cp, prot);
                 mover.cleanupAll(bot, owner, botManager, cp, prot);
+                int reopened = verifyAndReopenRemaining(world, owner, prot);
+                if (reopened > 0) {
+                    return;
+                }
                 adapter.setMainHandItem(villager, null);
                 if (job.tryMarkCompletedOnce()) {
+                    String extra = (job.getSkippedProtectedCount() > 0)
+                            ? "（已略過 " + job.getSkippedProtectedCount() + " 個受保護方塊）"
+                            : "";
                     owner.sendMessage(Component.text(
-                            "挖掘任務完成！共挖掘 " + job.getMinedCount() + " 個方塊。",
+                            "挖掘任務完成！共挖掘 " + job.getMinedCount() + " 個方塊" + extra + "。",
                             NamedTextColor.GREEN
                     ));
                     botManager.saveAll();
@@ -158,15 +165,34 @@ public class MineAction implements BotTask {
             LineOfSightChecker.SightResult sight = LineOfSightChecker.checkForBreak(villager, targetBlock, mineReach);
             if (!sight.visible()) {
                 Block blocker = sight.blockingBlock();
-                if (blocker != null && tempObstacles.removeTemporarily(villager, owner, blocker, cp, prot)) {
+                if (blocker != null && isInsideMineTarget(blocker)) {
+                    int blockerIndex = job.indexOf(blocker.getX(), blocker.getY(), blocker.getZ());
+                    if (blockerIndex >= 0 && !job.isClaimedByOther(blockerIndex, bot.getBotId())
+                            && prot.canBreak(owner, blocker)) {
+                        // 擋路方塊本身就屬於本次挖掘選區目標：直接改挖該方塊，絕不暫存後又放回造成回朔！
+                        job.releaseClaim(currentClaimedIndex, bot.getBotId());
+                        job.unresolveIndex(blockerIndex);
+                        job.claimIndex(blockerIndex, bot.getBotId());
+                        currentClaimedIndex = blockerIndex;
+                        losBlockedTicks = 0;
+                        return;
+                    }
+                }
+                if (blocker != null && !isInsideMineTarget(blocker)
+                        && tempObstacles.removeTemporarily(villager, owner, blocker, cp, prot)) {
                     losBlockedTicks = 0;
                     return;
                 }
                 losBlockedTicks++;
                 if (losBlockedTicks >= 40) {
-                    tempObstacles.restoreAll(villager, owner, cp, prot);
+                    restoreNonRegionTempObstacles(villager, owner, cp, prot);
                     losBlockedTicks = 0;
-                    resolveCurrentBlock();
+                    // 視線受阻改為延後重試，絕不永久標記完成以免留下大量殘留方塊
+                    if (currentClaimedIndex >= 0) {
+                        job.deferBlock(currentClaimedIndex, bot.getBotId(), 2500L);
+                        currentClaimedIndex = -1;
+                    }
+                    resetBlockState();
                 }
                 return;
             }
@@ -179,6 +205,7 @@ public class MineAction implements BotTask {
                     owner.sendMessage(Component.text("偵測到無領地或世界保護權限，隨從將跳過受保護的方塊。", NamedTextColor.RED));
                     warnedPermission = true;
                 }
+                job.incrementSkippedProtectedCount();
                 resolveCurrentBlock();
                 return;
             }
@@ -236,6 +263,8 @@ public class MineAction implements BotTask {
             currentClaimedIndex = -1;
         }
 
+        int fallbackDeferredIndex = -1;
+        Block fallbackDeferredBlock = null;
         for (int i = job.getIndex(); i < queue.size(); i++) {
             if (job.isIndexResolved(i) || job.isClaimedByOther(i, bot.getBotId())) {
                 continue;
@@ -268,12 +297,83 @@ public class MineAction implements BotTask {
                 job.markIndexResolved(i);
                 continue;
             }
+            if (job.isDeferred(i)) {
+                if (fallbackDeferredIndex < 0) {
+                    fallbackDeferredIndex = i;
+                    fallbackDeferredBlock = block;
+                }
+                continue;
+            }
             if (job.claimIndex(i, bot.getBotId())) {
                 currentClaimedIndex = i;
                 return block;
             }
         }
+        // 若目前只剩延後重試的方塊，稍後或直接重試其中一格，絕不提早結束任務
+        if (fallbackDeferredIndex >= 0 && job.claimIndex(fallbackDeferredIndex, bot.getBotId())) {
+            currentClaimedIndex = fallbackDeferredIndex;
+            return fallbackDeferredBlock;
+        }
         return null;
+    }
+
+    /**
+     * 判斷某方塊是否位於本次挖掘選區內且符合目標過濾條件（不應被暫存後放回）。
+     */
+    private boolean isInsideMineTarget(Block block) {
+        if (block == null) {
+            return false;
+        }
+        if (!region.contains(block.getWorld().getUID(), block.getX(), block.getY(), block.getZ())) {
+            return false;
+        }
+        Material type = block.getType();
+        if (type.isAir() || block.isLiquid() || type.getHardness() < 0.0f) {
+            return false;
+        }
+        return targetFilter == null || type == targetFilter;
+    }
+
+    /**
+     * 僅還原位於選區之外（或不符合目標過濾）的暫時障礙方塊，防止把選區內已挖的方塊放回造成「回朔」。
+     */
+    private void restoreNonRegionTempObstacles(
+            LivingEntity villager,
+            Player owner,
+            CoreProtectBridge cp,
+            RegionProtectionBridge prot
+    ) {
+        tempObstacles.restoreAll(villager, owner, cp, prot, rb ->
+                region.contains(rb.worldUuid(), rb.x(), rb.y(), rb.z())
+                        && (targetFilter == null || rb.material() == targetFilter)
+        );
+    }
+
+    /**
+     * 宣告完成前掃描整個選區，將任何仍殘留的可挖掘方塊重新開啟補挖。
+     */
+    private int verifyAndReopenRemaining(World world, Player owner, RegionProtectionBridge prot) {
+        int reopened = 0;
+        for (int i = 0; i < queue.size(); i++) {
+            BlockCoord coord = queue.get(i);
+            if (!world.isChunkLoaded(coord.x() >> 4, coord.z() >> 4)) {
+                continue;
+            }
+            Block block = world.getBlockAt(coord.x(), coord.y(), coord.z());
+            Material type = block.getType();
+            if (type.isAir() || block.isLiquid() || type.getHardness() < 0.0f) {
+                continue;
+            }
+            if (targetFilter != null && type != targetFilter) {
+                continue;
+            }
+            if (!prot.canBreak(owner, block)) {
+                continue;
+            }
+            job.unresolveIndex(i);
+            reopened++;
+        }
+        return reopened;
     }
 
     private void beginMiningBlock(BotInstance bot, LivingEntity villager, Player owner, Block block) {
@@ -355,7 +455,7 @@ public class MineAction implements BotTask {
         block.setType(Material.AIR, true);
         cp.logRemoval(owner.getName(), block.getLocation(), oldType, oldData);
         job.incrementMinedCount();
-        tempObstacles.restoreAll(villager, owner, cp, prot);
+        restoreNonRegionTempObstacles(villager, owner, cp, prot);
 
         for (ItemStack drop : drops) {
             ItemStack leftover = botManager.addItemToBot(bot, drop);
@@ -421,7 +521,7 @@ public class MineAction implements BotTask {
         job.removeWorker(bot.getBotId());
         LivingEntity villager = bot.getEntity();
         Player owner = Bukkit.getPlayer(bot.getOwnerUuid());
-        tempObstacles.restoreAll(villager, owner, botManager.getCoreProtect(), botManager.getProtection());
+        restoreNonRegionTempObstacles(villager, owner, botManager.getCoreProtect(), botManager.getProtection());
         mover.cleanupAll(bot, owner, botManager, botManager.getCoreProtect(), botManager.getProtection());
         if (villager != null) {
             BotNavigator.stop(villager);

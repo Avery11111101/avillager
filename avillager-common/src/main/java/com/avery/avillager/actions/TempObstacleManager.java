@@ -16,6 +16,7 @@ import org.bukkit.entity.Player;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 /**
  * 暫時障礙方塊管理器：
@@ -116,9 +117,25 @@ public final class TempObstacleManager {
             CoreProtectBridge coreProtect,
             RegionProtectionBridge protection
     ) {
+        restoreAll(entity, owner, coreProtect, protection, null);
+    }
+
+    /**
+     * 依 LIFO 順序將暫時挖開的方塊放回原位；若 {@code skipRestorePredicate} 回傳 true，則略過還原並直接移除紀錄。
+     */
+    public void restoreAll(
+            LivingEntity entity,
+            Player owner,
+            CoreProtectBridge coreProtect,
+            RegionProtectionBridge protection,
+            Predicate<RemovedBlock> skipRestorePredicate
+    ) {
         Deque<RemovedBlock> pending = new ArrayDeque<>();
         while (!removedStack.isEmpty()) {
             RemovedBlock rb = removedStack.pop();
+            if (skipRestorePredicate != null && skipRestorePredicate.test(rb)) {
+                continue;
+            }
             if (!restoreOne(entity, owner, rb, coreProtect, protection)) {
                 pending.addLast(rb);
             }

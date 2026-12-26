@@ -417,14 +417,18 @@ public class GuiListener implements Listener {
     }
 
     private MineJob ensureMineJob(Player player, java.util.UUID ownerUuid) {
+        BlockRegion region = botManager.getSelectionRegion(ownerUuid);
         MineJob existing = botManager.getMineJob(ownerUuid);
-        if (existing != null && !existing.isCompleted()) {
+        if (existing != null && !existing.isCompleted()
+                && (region == null || existing.getRegion().sameBounds(region))) {
             return existing;
         }
-        BlockRegion region = botManager.getSelectionRegion(ownerUuid);
         if (region == null) {
             player.sendMessage(Component.text("請先在選區面板設定 Pos1 與 Pos2。", NamedTextColor.YELLOW));
             return null;
+        }
+        if (existing != null) {
+            botManager.clearMineJob(ownerUuid);
         }
         MineJob created = new MineJob(region, null);
         botManager.setMineJob(ownerUuid, created);

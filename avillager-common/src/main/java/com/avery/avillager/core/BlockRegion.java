@@ -66,6 +66,34 @@ public class BlockRegion {
     }
 
     /**
+     * 判斷指定世界與方塊座標是否落在此選區內（含邊界）。
+     */
+    public boolean contains(UUID worldUuid, int x, int y, int z) {
+        if (worldUuid == null || !this.worldUuid.equals(worldUuid)) {
+            return false;
+        }
+        return x >= minX && x <= maxX
+                && y >= minY && y <= maxY
+                && z >= minZ && z <= maxZ;
+    }
+
+    /**
+     * 判斷兩個選區的世界與範圍邊界是否完全相同。
+     */
+    public boolean sameBounds(BlockRegion other) {
+        if (other == null) {
+            return false;
+        }
+        return this.worldUuid.equals(other.worldUuid)
+                && this.minX == other.minX
+                && this.minY == other.minY
+                && this.minZ == other.minZ
+                && this.maxX == other.maxX
+                && this.maxY == other.maxY
+                && this.maxZ == other.maxZ;
+    }
+
+    /**
      * 產生由上往下的座標清單，避免隨從先挖掉腳下方塊而摔落或卡住。
      */
     public List<BlockCoord> toTopDownCoords() {
