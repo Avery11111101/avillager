@@ -329,6 +329,7 @@ public class FillAction implements BotTask {
         boolean spreadAcrossWorkers = job.getActiveWorkerCount() > 1;
         List<Integer> eligible = spreadAcrossWorkers ? new ArrayList<>() : null;
         Integer targetLayerY = null;
+        int deferredLiquidIndex = -1;
         boolean hitUnloadedChunk = false;
 
         for (int i = job.getIndex(); i < plan.size(); i++) {
@@ -344,12 +345,28 @@ public class FillAction implements BotTask {
                     break;
                 }
             }
+            // 若準備升到下一層但目前層尚有暫緩的液體方塊（如水/岩漿），先回頭放完液體
+            if (!spreadAcrossWorkers && deferredLiquidIndex >= 0
+                    && candidate.y() > plan.get(deferredLiquidIndex).y()) {
+                if (job.claimIndex(deferredLiquidIndex, bot.getBotId())) {
+                    currentClaimedIndex = deferredLiquidIndex;
+                    return plan.get(deferredLiquidIndex);
+                }
+                deferredLiquidIndex = -1;
+            }
             int chunkX = candidate.x() >> 4;
             int chunkZ = candidate.z() >> 4;
             if (!world.isChunkLoaded(chunkX, chunkZ)) {
                 hitUnloadedChunk = true;
                 if (spreadAcrossWorkers && !eligible.isEmpty()) {
                     break;
+                }
+                if (!spreadAcrossWorkers && deferredLiquidIndex >= 0) {
+                    if (job.claimIndex(deferredLiquidIndex, bot.getBotId())) {
+                        currentClaimedIndex = deferredLiquidIndex;
+                        return plan.get(deferredLiquidIndex);
+                    }
+                    deferredLiquidIndex = -1;
                 }
                 if (!warnedUnloadedChunk) {
                     owner.sendMessage(Component.text("目標區塊未載入，已自動暫停" + job.getLabel() + "任務。", NamedTextColor.YELLOW));
@@ -370,6 +387,13 @@ public class FillAction implements BotTask {
                 continue;
             }
             if (!spreadAcrossWorkers) {
+                // 同層優先放置非液體方塊（牆體／地板／床），避免水在邊框完成前溢出平台
+                if (isLiquidMaterial(desired)) {
+                    if (deferredLiquidIndex < 0) {
+                        deferredLiquidIndex = i;
+                    }
+                    continue;
+                }
                 if (job.claimIndex(i, bot.getBotId())) {
                     currentClaimedIndex = i;
                     return candidate;
@@ -382,11 +406,26 @@ public class FillAction implements BotTask {
             }
         }
 
+        if (!spreadAcrossWorkers && deferredLiquidIndex >= 0) {
+            if (job.claimIndex(deferredLiquidIndex, bot.getBotId())) {
+                currentClaimedIndex = deferredLiquidIndex;
+                return plan.get(deferredLiquidIndex);
+            }
+        }
+
         if (spreadAcrossWorkers && !eligible.isEmpty()) {
+            // 多隨從協作時同樣優先分派同層非液體方塊，避免水流干擾尋路
+            List<Integer> solidEligible = new ArrayList<>(eligible.size());
+            for (int idx : eligible) {
+                if (!isLiquidMaterial(plan.get(idx).material())) {
+                    solidEligible.add(idx);
+                }
+            }
+            List<Integer> pool = solidEligible.isEmpty() ? eligible : solidEligible;
             LivingEntity entity = bot.getEntity();
             double botX = entity != null ? entity.getLocation().getX() : 0.0;
             double botZ = entity != null ? entity.getLocation().getZ() : 0.0;
-            int picked = job.pickSpreadCandidate(eligible, bot.getBotId(), botX, botZ, MIN_WORKER_SEPARATION);
+            int picked = job.pickSpreadCandidate(pool, bot.getBotId(), botX, botZ, MIN_WORKER_SEPARATION);
             if (picked >= 0 && job.claimIndex(picked, bot.getBotId())) {
                 currentClaimedIndex = picked;
                 return plan.get(picked);
@@ -400,6 +439,10 @@ public class FillAction implements BotTask {
             bot.setPaused(true);
         }
         return null;
+    }
+
+    private static boolean isLiquidMaterial(Material material) {
+        return material == Material.WATER || material == Material.LAVA;
     }
 
     private static ItemStack toHandItem(Material material) {

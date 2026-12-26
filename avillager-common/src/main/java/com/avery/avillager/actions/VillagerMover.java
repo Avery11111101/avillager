@@ -34,6 +34,7 @@ public final class VillagerMover {
     private static final int STUCK_BEFORE_SCAFFOLD_TICKS = 10;
     private static final int NO_PROGRESS_BEFORE_SCAFFOLD_TICKS = 18;
     private static final int SCAFFOLD_COOLDOWN_TICKS = 6;
+    private static final int BARITONE_REPLAN_COOLDOWN_TICKS = 16;
     private static final int PILLAR_PATHFIND_PAUSE_TICKS = 6;
     private static final double MIN_PROGRESS_DIST_SQ = 0.20;
     private static final double TARGET_CHANGE_DIST_SQ = 2.25;
@@ -102,6 +103,7 @@ public final class VillagerMover {
     private int pathIndex = 0;
     private int pathReplanCooldown = 0;
     private int stepStuckTicks = 0;
+    private int baritoneReplanFailures = 0;
 
     public VillagerMover(boolean allowFreeScaffold) {
         this(allowFreeScaffold, false);
@@ -183,6 +185,23 @@ public final class VillagerMover {
     }
 
     /**
+     * 判斷 Baritone 尋路連續卡住時是否應強制切換至回退移動與墊方塊逃脫。
+     */
+    static boolean shouldEscalateToFallback(
+            int baritoneReplanFailures,
+            int stuckTicks,
+            int noProgressTicks,
+            int scaffoldCooldown
+    ) {
+        if (scaffoldCooldown > 0) {
+            return false;
+        }
+        return baritoneReplanFailures >= 2
+                || stuckTicks >= STUCK_BEFORE_SCAFFOLD_TICKS
+                || noProgressTicks >= NO_PROGRESS_BEFORE_SCAFFOLD_TICKS;
+    }
+
+    /**
      * 驅動村民朝目標座標移動（不傳送至施工目標）。
      * 若距離已在 {@code reach} 內，會回傳 true。
      */
@@ -218,7 +237,9 @@ public final class VillagerMover {
         }
 
         Location current = villager.getLocation();
-        double distSq = current.distanceSquared(targetCenter);
+        double distSqFeet = current.distanceSquared(targetCenter);
+        double distSqCenter = current.clone().add(0.0, 1.0, 0.0).distanceSquared(targetCenter);
+        double distSq = Math.min(distSqFeet, distSqCenter);
         if (distSq <= reach * reach) {
             BotNavigator.stop(villager);
             resetProgressTracking();
@@ -238,6 +259,7 @@ public final class VillagerMover {
             pathIndex = 0;
             pathReplanCooldown = 0;
             stepStuckTicks = 0;
+            baritoneReplanFailures = 0;
         }
 
         // 高空作業防摔：若腳下懸空且即將下墜，立刻在腳下補墊腳方塊並歸零摔落距離
@@ -246,65 +268,71 @@ public final class VillagerMover {
         }
 
         // 優先使用借鏡 Baritone 的 3D A* 尋路（避開網格空隙、繞牆、自動規劃搭橋與墊柱）
+        // 注意：不可提早 return，必須繼續追蹤 stuckTicks / noProgressTicks，避免尋路反覆重規劃造成活鎖
+        boolean usedBaritone = false;
         if (pathfindPauseTicks <= 0) {
-            if (followBaritonePath(bot, owner, villager, current, targetCenter, reach, speed, botManager, coreProtect, protection)) {
-                if (lastPosition != null && lastPosition.getWorld().equals(current.getWorld())
-                        && lastPosition.distanceSquared(current) >= MIN_PROGRESS_DIST_SQ) {
+            usedBaritone = followBaritonePath(bot, owner, villager, current, targetCenter, reach, speed, botManager, coreProtect, protection);
+        }
+
+        if (!usedBaritone) {
+            // 高空施工目標在正上方附近時，主動墊腳爬升，不必等卡住繞圈
+            double dyToTarget = targetCenter.getY() - current.getY();
+            double horizToTarget = Math.hypot(targetCenter.getX() - current.getX(), targetCenter.getZ() - current.getZ());
+            if (keepScaffoldsUntilCleanup && shouldProactivelyPillar(dyToTarget, horizToTarget, reach, scaffoldCooldown)) {
+                if (tryPlaceScaffoldStep(bot, owner, villager, targetCenter, botManager, coreProtect, protection)) {
                     stuckTicks = 0;
-                    lastPosition = current.clone();
-                }
-                if (distSq + 0.15 < bestDistSq) {
-                    bestDistSq = distSq;
                     noProgressTicks = 0;
+                    scaffoldCooldown = SCAFFOLD_COOLDOWN_TICKS;
+                    bestDistSq = villager.getLocation().distanceSquared(targetCenter);
+                    lastPosition = villager.getLocation().clone();
+                    return false;
                 }
-                return false;
+            }
+
+            // 剛墊完腳時暫停導航數 tick，避免把隨從往旁邊拉下柱子
+            if (pathfindPauseTicks <= 0 && repathCooldown <= 0) {
+                BotNavigator.moveToward(villager, targetCenter, speed);
+                repathCooldown = 4;
             }
         }
 
-        // 高空施工目標在正上方附近時，主動墊腳爬升，不必等卡住繞圈
-        double dyToTarget = targetCenter.getY() - current.getY();
-        double horizToTarget = Math.hypot(targetCenter.getX() - current.getX(), targetCenter.getZ() - current.getZ());
-        if (keepScaffoldsUntilCleanup && shouldProactivelyPillar(dyToTarget, horizToTarget, reach, scaffoldCooldown)) {
-            if (tryPlaceScaffoldStep(bot, owner, villager, targetCenter, botManager, coreProtect, protection)) {
-                stuckTicks = 0;
-                noProgressTicks = 0;
-                scaffoldCooldown = SCAFFOLD_COOLDOWN_TICKS;
-                bestDistSq = villager.getLocation().distanceSquared(targetCenter);
-                lastPosition = villager.getLocation().clone();
-                return false;
-            }
-        }
-
-        // 剛墊完腳時暫停導航數 tick，避免把隨從往旁邊拉下柱子
-        if (pathfindPauseTicks <= 0 && repathCooldown <= 0) {
-            BotNavigator.moveToward(villager, targetCenter, speed);
-            repathCooldown = 4;
-        }
-
-        // 偵測是否原地卡住
+        // 偵測是否原地卡住（Baritone 與回退移動皆納入追蹤，徹底避免活鎖）
         if (lastPosition != null && lastPosition.getWorld().equals(current.getWorld())
                 && lastPosition.distanceSquared(current) < MIN_PROGRESS_DIST_SQ) {
             stuckTicks++;
         } else {
             stuckTicks = 0;
+            baritoneReplanFailures = 0;
             lastPosition = current.clone();
             if (!keepScaffoldsUntilCleanup) {
                 cleanupFarScaffolds(bot, owner, botManager, coreProtect, protection, 4.5);
             }
         }
 
-        // 偵測是否在目標附近徘徊但實際沒有靠近（例如在高牆下繞圈）
+        // 偵測是否在目標附近徘徊但實際沒有靠近（例如在高牆下繞圈或被水流推開）
         if (distSq + 0.15 < bestDistSq) {
             bestDistSq = distSq;
             noProgressTicks = 0;
+            baritoneReplanFailures = 0;
         } else {
             noProgressTicks++;
         }
 
-        if (shouldTriggerScaffold(stuckTicks, noProgressTicks, scaffoldCooldown)) {
+        boolean shouldScaffold = usedBaritone
+                ? shouldEscalateToFallback(baritoneReplanFailures, stuckTicks, noProgressTicks, scaffoldCooldown)
+                : shouldTriggerScaffold(stuckTicks, noProgressTicks, scaffoldCooldown);
+        if (shouldScaffold) {
+            // 若 Baritone 路線卡死，先清除舊路徑並拉長重規劃冷卻，讓墊方塊與直線回退有足夠時間脫困
+            if (usedBaritone) {
+                currentPath = List.of();
+                pathIndex = 0;
+                pathReplanCooldown = BARITONE_REPLAN_COOLDOWN_TICKS;
+                stepStuckTicks = 0;
+            }
             boolean placed = tryPlaceScaffoldStep(bot, owner, villager, targetCenter, botManager, coreProtect, protection);
             stuckTicks = 0;
             noProgressTicks = 0;
+            baritoneReplanFailures = 0;
             scaffoldCooldown = SCAFFOLD_COOLDOWN_TICKS;
             if (placed) {
                 bestDistSq = villager.getLocation().distanceSquared(targetCenter);
@@ -515,13 +543,13 @@ public final class VillagerMover {
                     targetCenter.getX(),
                     targetCenter.getY(),
                     targetCenter.getZ(),
-                    Math.max(1.5, reach - 0.3),
+                    Math.max(1.5, reach),
                     query,
                     BaritonePathfinder.PathOptions.defaultBuild(allowScaffold)
             );
             pathIndex = 0;
             stepStuckTicks = 0;
-            pathReplanCooldown = currentPath.isEmpty() ? 16 : 8;
+            pathReplanCooldown = currentPath.isEmpty() ? BARITONE_REPLAN_COOLDOWN_TICKS : 8;
         }
 
         if (currentPath.isEmpty() || pathIndex >= currentPath.size()) {
@@ -534,6 +562,7 @@ public final class VillagerMover {
         // 若需要暫時墊腳／搭橋，先在指定位置放置暫時方塊（記錄原始 BlockData 供事後還原）
         if (step.needsScaffold()) {
             if (scaffoldCooldown > 0) {
+                stepStuckTicks++;
                 return true;
             }
             if (placedScaffolds.size() >= maxActiveScaffolds) {
@@ -589,11 +618,12 @@ public final class VillagerMover {
         BotNavigator.moveToward(villager, waypoint, speed);
         stepStuckTicks++;
         if (stepStuckTicks >= 22) {
-            // 單步卡太久，立即放棄舊路徑重新規劃
+            // 單步卡太久，放棄舊路徑並留出冷卻時間，讓回退移動與墊方塊逃脫
             currentPath = List.of();
             pathIndex = 0;
-            pathReplanCooldown = 0;
+            pathReplanCooldown = BARITONE_REPLAN_COOLDOWN_TICKS;
             stepStuckTicks = 0;
+            baritoneReplanFailures++;
             return false;
         }
         return true;
@@ -678,6 +708,7 @@ public final class VillagerMover {
         pathIndex = 0;
         pathReplanCooldown = 0;
         stepStuckTicks = 0;
+        baritoneReplanFailures = 0;
     }
 
     private boolean canPlaceScaffold(Player owner, Block block, RegionProtectionBridge protection) {

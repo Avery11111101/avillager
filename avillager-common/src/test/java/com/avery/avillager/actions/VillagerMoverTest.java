@@ -53,4 +53,15 @@ class VillagerMoverTest {
         assertFalse(VillagerMover.isDropRequiringBridge(false, true));
         assertFalse(VillagerMover.isDropRequiringBridge(false, false));
     }
+
+    @Test
+    void shouldEscalateToFallbackWhenBaritoneStallsOrRepeatsFailure() {
+        assertFalse(VillagerMover.shouldEscalateToFallback(0, 0, 0, 0));
+        assertFalse(VillagerMover.shouldEscalateToFallback(1, 5, 10, 0));
+        assertTrue(VillagerMover.shouldEscalateToFallback(2, 0, 0, 0));
+        assertTrue(VillagerMover.shouldEscalateToFallback(0, 10, 0, 0));
+        assertTrue(VillagerMover.shouldEscalateToFallback(0, 0, 18, 0));
+        // 冷卻期間不重複觸發
+        assertFalse(VillagerMover.shouldEscalateToFallback(3, 20, 30, 1));
+    }
 }
