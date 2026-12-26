@@ -32,6 +32,12 @@ command:
   update-header: "=== GitHub 更新檢查（MC {mc_version}｜{channel}）==="
   update-current-version: "目前版本：{version}"
   update-latest-version: "最新版本：{tag} [{channel}]（{asset}）"
+  skin-current: "目前皮膚：{skin}（用法：/{label} skin <玩家名稱|reset> [@編號]）"
+  skin-invalid: "無效的玩家名稱格式：{name}（請輸入 3～16 碼英數或底線）。"
+  skin-applying: "正在套用玩家皮膚：{skin}..."
+  skin-updated: "已將隨從 {bot} 的皮膚切換為：{skin}"
+  skin-reset: "已重設隨從 {bot} 的皮膚為跟隨召喚者。"
+  skin-not-mannequin: "目前隨從為原版村民外觀（config.yml 可設 appearance.entity-type: mannequin），已儲存皮膚設定將於下次召喚人偶時生效。"
 
 updater:
   console-found: "[更新檢查] 發現新版本（{channel}）：{tag}（MC {mc_version}），輸入 /avillager update install 即可更新。"
