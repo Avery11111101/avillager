@@ -20,8 +20,8 @@ import org.bukkit.SoundCategory;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.data.BlockData;
+import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
-import org.bukkit.entity.Villager;
 import org.bukkit.inventory.ItemStack;
 
 import java.util.ArrayList;
@@ -47,8 +47,10 @@ public class FillAction implements BotTask {
     private final BotManager botManager;
     private final BuildJob job;
     private final VillagerMover mover;
+    private final TempObstacleManager tempObstacles = new TempObstacleManager();
 
     private int cooldownTicks = 0;
+    private int losBlockedTicks = 0;
     private boolean warnedUnloadedChunk = false;
     private boolean warnedPermission = false;
 
@@ -120,13 +122,14 @@ public class FillAction implements BotTask {
         bot.setBuildJob(job);
         job.setPaused(false);
         this.cooldownTicks = 0;
+        this.losBlockedTicks = 0;
         this.warnedUnloadedChunk = false;
         this.warnedPermission = false;
     }
 
     @Override
     public void tick(BotInstance bot) {
-        Villager villager = bot.getEntity();
+        LivingEntity villager = bot.getEntity();
         Player owner = Bukkit.getPlayer(bot.getOwnerUuid());
         if (villager == null || owner == null || !owner.isOnline()) {
             job.setPaused(true);
@@ -152,6 +155,7 @@ public class FillAction implements BotTask {
         HouseBlueprint.PlannedBlock target = findNextTarget(world, owner, bot);
         if (target == null) {
             if (job.isCompleted()) {
+                tempObstacles.restoreAll(villager, owner, cp, prot);
                 mover.cleanupAll(bot, owner, botManager, cp, prot);
                 adapter.setMainHandItem(villager, null);
                 owner.sendMessage(Component.text(
@@ -175,12 +179,38 @@ public class FillAction implements BotTask {
             return;
         }
 
-        boolean arrived = mover.moveToward(bot, owner, blockCenter, PLACE_REACH, 1.15, botManager, cp, prot);
+        double placeReach = config.getPlaceReach();
+        boolean arrived = mover.moveToward(bot, owner, blockCenter, placeReach, 1.15, botManager, cp, prot);
         if (!arrived) {
             return;
         }
 
+        // 先轉頭看向目標方塊，確保視角與真實玩家一致
+        LineOfSightChecker.lookAt(villager, blockCenter);
+
         Material material = target.material();
+        if (config.isRequireLineOfSight()) {
+            LineOfSightChecker.SightResult sight = material.isAir()
+                    ? LineOfSightChecker.checkForBreak(villager, block, placeReach)
+                    : LineOfSightChecker.checkForPlace(villager, block, placeReach);
+            if (!sight.visible()) {
+                Block blocker = sight.blockingBlock();
+                if (blocker != null && tempObstacles.removeTemporarily(villager, owner, blocker, cp, prot)) {
+                    cooldownTicks = 2;
+                    losBlockedTicks = 0;
+                    return;
+                }
+                losBlockedTicks++;
+                if (losBlockedTicks >= 40) {
+                    tempObstacles.restoreAll(villager, owner, cp, prot);
+                    losBlockedTicks = 0;
+                    job.advanceIndex();
+                }
+                return;
+            }
+            losBlockedTicks = 0;
+        }
+
         if (material.isAir()) {
             if (!prot.canBreak(owner, block)) {
                 warnNoPermission(owner);
@@ -192,6 +222,7 @@ public class FillAction implements BotTask {
             block.setType(Material.AIR, true);
             cp.logRemoval(owner.getName(), block.getLocation(), oldType, oldData);
             villager.swingMainHand();
+            tempObstacles.restoreAll(villager, owner, cp, prot);
             job.incrementPlacedCount();
             job.advanceIndex();
             cooldownTicks = Math.max(1, config.getFillIntervalTicks());
@@ -229,6 +260,7 @@ public class FillAction implements BotTask {
         cp.logPlacement(owner.getName(), block.getLocation(), material, block.getBlockData());
         villager.swingMainHand();
         world.playSound(blockCenter, block.getBlockSoundGroup().getPlaceSound(), SoundCategory.BLOCKS, 0.8f, 1.0f);
+        tempObstacles.restoreAll(villager, owner, cp, prot);
 
         job.incrementPlacedCount();
         job.advanceIndex();
@@ -281,11 +313,12 @@ public class FillAction implements BotTask {
 
     @Override
     public void stop(BotInstance bot) {
-        Villager villager = bot.getEntity();
+        LivingEntity villager = bot.getEntity();
         Player owner = Bukkit.getPlayer(bot.getOwnerUuid());
+        tempObstacles.restoreAll(villager, owner, botManager.getCoreProtect(), botManager.getProtection());
         mover.cleanupAll(bot, owner, botManager, botManager.getCoreProtect(), botManager.getProtection());
         if (villager != null) {
-            villager.getPathfinder().stopPathfinding();
+            BotNavigator.stop(villager);
             adapter.setMainHandItem(villager, null);
         }
         if (!job.isCompleted()) {

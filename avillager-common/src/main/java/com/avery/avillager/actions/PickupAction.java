@@ -15,8 +15,8 @@ import org.bukkit.Sound;
 import org.bukkit.SoundCategory;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Item;
+import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
-import org.bukkit.entity.Villager;
 import org.bukkit.inventory.ItemStack;
 
 /**
@@ -50,7 +50,7 @@ public class PickupAction implements BotTask {
 
     @Override
     public void tick(BotInstance bot) {
-        Villager villager = bot.getEntity();
+        LivingEntity villager = bot.getEntity();
         Player owner = Bukkit.getPlayer(bot.getOwnerUuid());
         if (villager == null || owner == null || !owner.isOnline()) {
             return;
@@ -81,11 +81,11 @@ public class PickupAction implements BotTask {
             if (distSq > tpDist * tpDist) {
                 mover.cleanupAll(bot, owner, botManager, cp, prot);
                 villager.teleport(owner.getLocation());
-                villager.getPathfinder().stopPathfinding();
+                BotNavigator.stop(villager);
             } else if (distSq > followDist * followDist) {
-                villager.getPathfinder().moveTo(owner.getLocation(), 1.15);
+                BotNavigator.moveToward(villager, owner.getLocation(), 1.15);
             } else {
-                villager.getPathfinder().stopPathfinding();
+                BotNavigator.stop(villager);
             }
             return;
         }
@@ -119,7 +119,7 @@ public class PickupAction implements BotTask {
         botManager.markDirty();
     }
 
-    private Item findNearestPickableItem(BotInstance bot, Villager villager, Player owner) {
+    private Item findNearestPickableItem(BotInstance bot, LivingEntity villager, Player owner) {
         double radius = config.getPickupScanRadius();
         Item nearest = null;
         double nearestDistSq = Double.MAX_VALUE;
@@ -168,11 +168,11 @@ public class PickupAction implements BotTask {
 
     @Override
     public void stop(BotInstance bot) {
-        Villager villager = bot.getEntity();
+        LivingEntity villager = bot.getEntity();
         Player owner = Bukkit.getPlayer(bot.getOwnerUuid());
         mover.cleanupAll(bot, owner, botManager, botManager.getCoreProtect(), botManager.getProtection());
         if (villager != null) {
-            villager.getPathfinder().stopPathfinding();
+            BotNavigator.stop(villager);
         }
         botManager.saveAll();
     }
