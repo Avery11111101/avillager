@@ -31,11 +31,13 @@ import java.util.UUID;
 public class BuildManagerGui implements InventoryHolder {
 
     public static final int SLOT_STATUS = 4;
+    public static final int SLOT_PROJECTS = 9;
     public static final int SLOT_RESUME = 10;
     public static final int SLOT_PAUSE = 12;
     public static final int SLOT_MISSING = 14;
     public static final int SLOT_DC_FETCH = 16;
     public static final int SLOT_SET_ORIGIN = 18;
+    public static final int SLOT_SELECTION_MENU = 19;
     public static final int SLOT_NEW_HOUSE = 20;
     public static final int SLOT_CLEAR = 22;
     public static final int SLOT_COOP_SUMMON = 24;
@@ -59,7 +61,7 @@ public class BuildManagerGui implements InventoryHolder {
         this.bot = bot;
         this.botManager = botManager;
         String titleSuffix = (bot != null) ? bot.getShortLabel() : "規劃模式";
-        this.inventory = Bukkit.createInventory(this, 27, Component.text("聰明的村名 - 建築管理 (" + titleSuffix + ")"));
+        this.inventory = Bukkit.createInventory(this, 27, Component.text("聰明的村名 - 藍圖與專案管理 (" + titleSuffix + ")"));
         populateItems();
     }
 
@@ -76,36 +78,42 @@ public class BuildManagerGui implements InventoryHolder {
                 ? "預設起點：(" + presetOrigin.getBlockX() + ", " + presetOrigin.getBlockY() + ", " + presetOrigin.getBlockZ() + ")"
                 : "預設起點：未設定（以目前腳下位置為準）";
 
+        int projectCount = (botManager != null) ? botManager.getBuildProjects(ownerUuid).size() : (job == null ? 0 : 1);
+        inventory.setItem(SLOT_PROJECTS, buildButton(
+                Material.BOOKSHELF,
+                "建築專案列表（" + projectCount + "）",
+                NamedTextColor.AQUA,
+                List.of(
+                        "查看、切換或手動移除保留中的建築專案",
+                        "每個專案獨立保存固定起點，完成也不會刪除"
+                )
+        ));
+
         if (job == null) {
             inventory.setItem(SLOT_STATUS, buildButton(
                     Material.BOOK,
-                    "目前沒有進行中的建築",
+                    "目前沒有選中的建築專案",
                     NamedTextColor.GRAY,
                     List.of(
                             originLine,
-                            "可先設定建築起點並建立木屋藍圖",
+                            "可先設定建築起點並建立木屋專案",
                             "或使用 /avillager dc fetch 讀取 AI 藍圖"
                     )
             ));
         } else {
-            String stateText = job.isCompleted() ? "已完成" : (job.isPaused() ? "已暫停（進度已保留）" : "施工中");
             World world = Bukkit.getWorld(job.getWorldUuid());
             ItemStack[] inv = (botManager != null && bot != null)
                     ? botManager.getEffectiveInventory(bot)
                     : (bot != null ? bot.getInventoryContents() : new ItemStack[0]);
             Map<Material, Integer> missing = job.calculateMissingMaterials(world, inv);
-            int[] minOrigin = job.getMinOrigin();
-            String jobOriginLine = (minOrigin != null)
-                    ? "藍圖位置：(" + minOrigin[0] + ", " + minOrigin[1] + ", " + minOrigin[2] + ")"
-                    : originLine;
             inventory.setItem(SLOT_STATUS, buildButton(
                     Material.BRICKS,
-                    "目前建築：" + job.getLabel(),
+                    "目前專案：" + job.getLabel(),
                     NamedTextColor.GOLD,
                     List.of(
-                            "狀態：" + stateText,
+                            "狀態：" + job.getStatusLabel(),
                             "進度：" + job.formatProgress() + " 格｜協作隨從：" + job.getActiveWorkerCount() + " 隻",
-                            jobOriginLine,
+                            "固定起點：" + job.formatOrigin(),
                             missing.isEmpty() ? "建材充足" : "尚缺 " + missing.size() + " 種建材（點擊缺料按鈕查看）"
                     )
             ));
@@ -153,27 +161,37 @@ public class BuildManagerGui implements InventoryHolder {
                 )
         ));
 
+        inventory.setItem(SLOT_SELECTION_MENU, buildButton(
+                Material.IRON_PICKAXE,
+                "選區設定與協作挖掘",
+                NamedTextColor.AQUA,
+                List.of(
+                        "設定選區 Pos1 / Pos2（藍圖子頁面）",
+                        "支援多隨從協作與大量派出挖掘"
+                )
+        ));
+
         inventory.setItem(SLOT_NEW_HOUSE, buildButton(
                 Material.OAK_PLANKS,
-                "建立斜頂木屋藍圖",
+                "新增斜頂木屋專案",
                 NamedTextColor.GOLD,
-                List.of("優先使用已設定的起點（否則為目前腳下）", "建立 9×7 高 4 的斜頂木屋施工任務")
+                List.of("優先使用已設定的起點（否則為目前腳下）", "建立獨立專案（不覆蓋既有專案）")
         ));
 
         inventory.setItem(SLOT_CLEAR, buildButton(
                 Material.TNT,
-                "清除目前建築任務",
+                "手動移除目前專案",
                 NamedTextColor.RED,
-                List.of("放棄並移除目前保留的建築進度", "需使用 Shift + 左鍵 確認")
+                List.of("移除目前選中的建築專案與進度", "需使用 Shift + 左鍵 確認")
         ));
 
         inventory.setItem(SLOT_COOP_SUMMON, buildButton(
                 Material.BELL,
-                "呼叫協作隨從一同建築",
+                "協作大量派出（建築）",
                 NamedTextColor.GREEN,
                 List.of(
-                        "召喚額外隨從並讓所有閒置隨從加入同一個建築",
-                        "普通玩家預設上限依 config.yml 設定（管理員無限制）"
+                        "開啟協作派遣面板（+1 / +3 / +5 / +10 / 全部）",
+                        "針對目前建築專案一次大量派出隨從"
                 )
         ));
 
