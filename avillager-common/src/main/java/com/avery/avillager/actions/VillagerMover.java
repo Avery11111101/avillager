@@ -12,8 +12,8 @@ import org.bukkit.SoundCategory;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.data.BlockData;
+import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
-import org.bukkit.entity.Villager;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.util.Vector;
 
@@ -139,7 +139,7 @@ public final class VillagerMover {
             CoreProtectBridge coreProtect,
             RegionProtectionBridge protection
     ) {
-        Villager villager = bot.getEntity();
+        LivingEntity villager = bot.getEntity();
         if (villager == null || targetCenter == null || targetCenter.getWorld() == null) {
             return false;
         }
@@ -160,7 +160,7 @@ public final class VillagerMover {
         Location current = villager.getLocation();
         double distSq = current.distanceSquared(targetCenter);
         if (distSq <= reach * reach) {
-            villager.getPathfinder().stopPathfinding();
+            BotNavigator.stop(villager);
             resetProgressTracking();
             return true;
         }
@@ -176,10 +176,10 @@ public final class VillagerMover {
             repathCooldown = 0;
         }
 
-        // 剛墊完腳時暫停原版尋路數 tick，避免尋路把村民往旁邊拉下柱子
+        // 剛墊完腳時暫停導航數 tick，避免把隨從往旁邊拉下柱子
         if (pathfindPauseTicks <= 0 && repathCooldown <= 0) {
-            villager.getPathfinder().moveTo(targetCenter, speed);
-            repathCooldown = 8;
+            BotNavigator.moveToward(villager, targetCenter, speed);
+            repathCooldown = 4;
         }
 
         // 偵測是否原地卡住
@@ -217,7 +217,7 @@ public final class VillagerMover {
     private boolean tryPlaceScaffoldStep(
             BotInstance bot,
             Player owner,
-            Villager villager,
+            LivingEntity villager,
             Location targetCenter,
             BotManager botManager,
             CoreProtectBridge coreProtect,
@@ -299,8 +299,8 @@ public final class VillagerMover {
     /**
      * 將村民穩定抬升至剛墊好的方塊頂面中心，避免被實體方塊擠到旁邊或卡在方塊內。
      */
-    private void liftVillagerOntoBlock(Villager villager, int blockX, int standY, int blockZ) {
-        villager.getPathfinder().stopPathfinding();
+    private void liftVillagerOntoBlock(LivingEntity villager, int blockX, int standY, int blockZ) {
+        BotNavigator.stop(villager);
         Location cur = villager.getLocation();
         Location standLoc = new Location(villager.getWorld(), blockX + 0.5, standY + 0.02, blockZ + 0.5, cur.getYaw(), cur.getPitch());
         villager.teleport(standLoc);
@@ -341,7 +341,7 @@ public final class VillagerMover {
     private boolean placeScaffold(
             BotInstance bot,
             Player owner,
-            Villager villager,
+            LivingEntity villager,
             Block block,
             BotManager botManager,
             CoreProtectBridge coreProtect
@@ -370,9 +370,10 @@ public final class VillagerMover {
         }
 
         BlockData originalData = block.getBlockData().clone();
+        Location center = block.getLocation().add(0.5, 0.5, 0.5);
+        LineOfSightChecker.lookAt(villager, center);
         block.setType(chosen, false);
         villager.swingMainHand();
-        Location center = block.getLocation().add(0.5, 0.5, 0.5);
         block.getWorld().playSound(center, block.getBlockSoundGroup().getPlaceSound(), SoundCategory.BLOCKS, 0.6f, 1.1f);
         if (coreProtect != null && owner != null) {
             coreProtect.logPlacement(owner.getName(), block.getLocation(), chosen, block.getBlockData());
@@ -401,7 +402,7 @@ public final class VillagerMover {
             RegionProtectionBridge protection,
             double minDistance
     ) {
-        Villager villager = bot.getEntity();
+        LivingEntity villager = bot.getEntity();
         if (villager == null || placedScaffolds.isEmpty()) {
             return;
         }

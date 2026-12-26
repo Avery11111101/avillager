@@ -1,5 +1,6 @@
 package com.avery.avillager.core;
 
+import com.avery.avillager.api.BotEntityType;
 import com.avery.avillager.api.BotMode;
 import com.avery.avillager.api.InventoryMode;
 import com.avery.avillager.api.VersionAdapter;
@@ -18,6 +19,8 @@ import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Item;
+import org.bukkit.entity.LivingEntity;
+import org.bukkit.entity.Mannequin;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Villager;
 import org.bukkit.inventory.InventoryHolder;
@@ -172,13 +175,40 @@ public class BotManager {
     }
 
     public void updateVillagerDisplayName(BotInstance bot) {
-        Villager villager = bot.getEntity();
-        if (villager == null) {
+        LivingEntity entity = bot.getEntity();
+        if (entity == null) {
             return;
         }
         String ownerName = Optional.ofNullable(Bukkit.getOfflinePlayer(bot.getOwnerUuid()).getName()).orElse("玩家");
-        villager.customName(Component.text(bot.formatDisplayLabel(ownerName), NamedTextColor.GOLD));
-        villager.setCustomNameVisible(true);
+        entity.customName(Component.text(bot.formatDisplayLabel(ownerName), NamedTextColor.GOLD));
+        entity.setCustomNameVisible(true);
+    }
+
+    public boolean setBotSkin(BotInstance bot, String skinName, Player actor, Runnable onApplied) {
+        if (bot == null) {
+            return false;
+        }
+        bot.setSkinName(skinName);
+        saveAll();
+        LivingEntity entity = bot.getEntity();
+        if (entity == null) {
+            return false;
+        }
+        Player owner = Bukkit.getPlayer(bot.getOwnerUuid());
+        adapter.applyPlayerSkin(plugin, entity, owner != null ? owner : actor, bot.getSkinName(), onApplied);
+        return entity instanceof Mannequin;
+    }
+
+    public void reapplyOwnerBotSkins(Player owner) {
+        if (owner == null) {
+            return;
+        }
+        for (BotInstance bot : getBotsByOwner(owner.getUniqueId())) {
+            LivingEntity entity = bot.getEntity();
+            if (entity instanceof Mannequin) {
+                adapter.applyPlayerSkin(plugin, entity, owner, bot.getSkinName(), null);
+            }
+        }
     }
 
     public InventoryMode getEffectiveInventoryMode(UUID ownerUuid) {
@@ -309,9 +339,12 @@ public class BotManager {
         UUID botId = UUID.randomUUID();
         int botNumber = getNextBotNumber(owner.getUniqueId());
         BotInstance bot = new BotInstance(botId, owner.getUniqueId(), botNumber, null, null, effectiveMode, config.getInventorySize());
-        Villager villager = spawnLoc.getWorld().spawn(spawnLoc, Villager.class, v -> {
+        Class<? extends LivingEntity> entityClass = (config.getEntityType() == BotEntityType.VILLAGER)
+                ? Villager.class
+                : Mannequin.class;
+        LivingEntity spawned = spawnLoc.getWorld().spawn(spawnLoc, entityClass, e -> {
             adapter.setupBotEntity(
-                    v,
+                    e,
                     botId,
                     owner.getUniqueId(),
                     config.isInvulnerable(),
@@ -319,11 +352,14 @@ public class BotManager {
                     botIdKey,
                     ownerKey
             );
-            v.customName(Component.text(bot.formatDisplayLabel(owner.getName()), NamedTextColor.GOLD));
-            v.setCustomNameVisible(true);
+            e.customName(Component.text(bot.formatDisplayLabel(owner.getName()), NamedTextColor.GOLD));
+            e.setCustomNameVisible(true);
         });
+        if (spawned instanceof Mannequin) {
+            adapter.applyPlayerSkin(plugin, spawned, owner, null, null);
+        }
 
-        bot.setEntityUuid(villager.getUniqueId());
+        bot.setEntityUuid(spawned.getUniqueId());
         registerBot(bot);
         selectedBotByOwner.put(owner.getUniqueId(), botId);
         saveAll();
@@ -335,9 +371,9 @@ public class BotManager {
             return false;
         }
         bot.setTask(null);
-        Villager villager = bot.getEntity();
-        if (villager != null) {
-            villager.remove();
+        LivingEntity entity = bot.getEntity();
+        if (entity != null) {
+            entity.remove();
         }
         unregisterBot(bot);
         saveAll();
@@ -369,16 +405,16 @@ public class BotManager {
         boolean refreshVanillaState = (tickCounter % 20 == 0);
         boolean absorbDrops = (tickCounter % 5 == 0);
         for (BotInstance bot : new ArrayList<>(botsById.values())) {
-            Villager villager = bot.getEntity();
-            if (villager != null) {
-                if (villager.isSleeping()) {
+            LivingEntity entity = bot.getEntity();
+            if (entity != null) {
+                if (entity instanceof Villager villager && villager.isSleeping()) {
                     villager.wakeup();
                 }
                 if (refreshVanillaState) {
-                    adapter.clearVanillaGoals(villager);
+                    adapter.clearVanillaGoals(entity);
                 }
                 if (absorbDrops) {
-                    absorbNearbyDrops(bot, villager);
+                    absorbNearbyDrops(bot, entity);
                 }
             }
             bot.tick();
@@ -391,7 +427,7 @@ public class BotManager {
     /**
      * 丟物品到村民身邊時，自動吸進背包（跨組堆疊並同步開啟中的背包 GUI）。
      */
-    private void absorbNearbyDrops(BotInstance bot, Villager villager) {
+    private void absorbNearbyDrops(BotInstance bot, LivingEntity entity) {
         if (getEffectiveInventoryMode(bot.getOwnerUuid()) == InventoryMode.PLAYER) {
             Player owner = Bukkit.getPlayer(bot.getOwnerUuid());
             if (owner == null || !owner.isOnline()) {
@@ -400,8 +436,8 @@ public class BotManager {
         }
         double radius = config.getDropAbsorbRadius();
         boolean changed = false;
-        for (Entity entity : villager.getNearbyEntities(radius, radius, radius)) {
-            if (!(entity instanceof Item item) || !item.isValid() || item.isDead()) {
+        for (Entity nearby : entity.getNearbyEntities(radius, radius, radius)) {
+            if (!(nearby instanceof Item item) || !item.isValid() || item.isDead()) {
                 continue;
             }
             ItemStack stack = item.getItemStack();
@@ -421,7 +457,7 @@ public class BotManager {
             }
         }
         if (changed) {
-            villager.getWorld().playSound(villager.getLocation(), Sound.ENTITY_ITEM_PICKUP, SoundCategory.NEUTRAL, 0.7f, 1.2f);
+            entity.getWorld().playSound(entity.getLocation(), Sound.ENTITY_ITEM_PICKUP, SoundCategory.NEUTRAL, 0.7f, 1.2f);
             markDirty();
         }
     }
@@ -475,6 +511,9 @@ public class BotManager {
             yaml.set(path + ".number", bot.getBotNumber());
             if (bot.getNickname() != null) {
                 yaml.set(path + ".nickname", bot.getNickname());
+            }
+            if (bot.getSkinName() != null) {
+                yaml.set(path + ".skin-name", bot.getSkinName());
             }
             if (bot.getEntityUuid() != null) {
                 yaml.set(path + ".entity", bot.getEntityUuid().toString());
@@ -546,11 +585,13 @@ public class BotManager {
                     boolean hasNumber = section.contains(key + ".number");
                     int number = hasNumber ? Math.max(1, section.getInt(key + ".number", 1)) : 0;
                     String nickname = section.getString(key + ".nickname", null);
+                    String skinName = section.getString(key + ".skin-name", null);
                     String entityStr = section.getString(key + ".entity");
                     UUID entityUuid = (entityStr != null) ? UUID.fromString(entityStr) : null;
                     BotMode mode = BotMode.fromString(section.getString(key + ".mode", "SURVIVAL"));
 
                     BotInstance bot = new BotInstance(botId, ownerUuid, number, nickname, entityUuid, mode, config.getInventorySize());
+                    bot.setSkinName(skinName);
                     List<?> rawInv = section.getList(key + ".inventory");
                     if (rawInv != null) {
                         ItemStack[] items = new ItemStack[config.getInventorySize()];

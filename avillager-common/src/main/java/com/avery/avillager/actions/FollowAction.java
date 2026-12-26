@@ -14,7 +14,6 @@ import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Mob;
 import org.bukkit.entity.Player;
-import org.bukkit.entity.Villager;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.util.Vector;
 
@@ -57,7 +56,7 @@ public class FollowAction implements BotTask {
             attackCooldown--;
         }
 
-        Villager villager = bot.getEntity();
+        LivingEntity villager = bot.getEntity();
         Player owner = Bukkit.getPlayer(bot.getOwnerUuid());
         if (villager == null || owner == null || !owner.isOnline()) {
             return;
@@ -87,15 +86,16 @@ public class FollowAction implements BotTask {
 
         if (distSq > tpDist * tpDist) {
             villager.teleport(owner.getLocation());
-            villager.getPathfinder().stopPathfinding();
+            BotNavigator.stop(villager);
         } else if (distSq > followDist * followDist) {
-            villager.getPathfinder().moveTo(owner.getLocation(), 1.15);
+            BotNavigator.moveToward(villager, owner.getLocation(), 1.15);
         } else {
-            villager.getPathfinder().stopPathfinding();
+            BotNavigator.stop(villager);
+            LineOfSightChecker.lookAt(villager, owner.getEyeLocation());
         }
     }
 
-    private LivingEntity findGuardTarget(BotInstance bot, Villager villager, Player owner) {
+    private LivingEntity findGuardTarget(BotInstance bot, LivingEntity villager, Player owner) {
         double maxRange = config.getGuardRange();
         double maxRangeSq = maxRange * maxRange;
 
@@ -134,7 +134,7 @@ public class FollowAction implements BotTask {
         return nearestMob;
     }
 
-    private void engageTarget(BotInstance bot, Villager villager, Player owner, LivingEntity target) {
+    private void engageTarget(BotInstance bot, LivingEntity villager, Player owner, LivingEntity target) {
         boolean isCreative = bot.getMode() == BotMode.CREATIVE;
         ItemStack[] liveInv = botManager.getEffectiveInventory(bot);
         WeaponSelector.SelectedWeapon selected = WeaponSelector.selectBestWeapon(
@@ -163,9 +163,10 @@ public class FollowAction implements BotTask {
         double distSq = villager.getLocation().distanceSquared(targetLoc);
 
         if (distSq > ATTACK_REACH * ATTACK_REACH) {
-            villager.getPathfinder().moveTo(targetLoc, 1.3);
+            BotNavigator.moveToward(villager, targetLoc, 1.3);
         } else {
-            villager.getPathfinder().stopPathfinding();
+            BotNavigator.stop(villager);
+            LineOfSightChecker.lookAt(villager, target.getEyeLocation());
             if (attackCooldown <= 0) {
                 villager.swingMainHand();
                 double damage = selected.hasWeapon() ? selected.damage() : config.getGuardAttackDamage();
@@ -183,7 +184,7 @@ public class FollowAction implements BotTask {
         }
     }
 
-    private void applyWeaponEffects(Villager villager, LivingEntity target, WeaponSelector.SelectedWeapon selected) {
+    private void applyWeaponEffects(LivingEntity villager, LivingEntity target, WeaponSelector.SelectedWeapon selected) {
         if (selected.fireAspectLevel() > 0) {
             int fireTicks = selected.fireAspectLevel() * 80;
             if (target.getFireTicks() < fireTicks) {
@@ -202,7 +203,7 @@ public class FollowAction implements BotTask {
 
     private void consumeWeaponDurability(
             BotInstance bot,
-            Villager villager,
+            LivingEntity villager,
             Player owner,
             ItemStack[] liveInv,
             int slot
@@ -227,7 +228,7 @@ public class FollowAction implements BotTask {
         }
     }
 
-    private void clearWeaponHand(Villager villager) {
+    private void clearWeaponHand(LivingEntity villager) {
         if (weaponEquipped) {
             botManager.getAdapter().setMainHandItem(villager, null);
             weaponEquipped = false;
@@ -236,9 +237,9 @@ public class FollowAction implements BotTask {
 
     @Override
     public void stop(BotInstance bot) {
-        Villager villager = bot.getEntity();
+        LivingEntity villager = bot.getEntity();
         if (villager != null) {
-            villager.getPathfinder().stopPathfinding();
+            BotNavigator.stop(villager);
             clearWeaponHand(villager);
         }
         bot.clearThreat();

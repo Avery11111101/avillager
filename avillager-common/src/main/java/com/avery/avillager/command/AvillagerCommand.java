@@ -55,7 +55,7 @@ import java.util.Map;
 public class AvillagerCommand implements CommandExecutor, TabCompleter {
 
     private static final List<String> SUBCOMMANDS = Arrays.asList(
-            "summon", "list", "select", "rename", "gui", "build", "inv", "invmode",
+            "summon", "list", "select", "rename", "skin", "gui", "build", "inv", "invmode",
             "follow", "pickup", "stop", "resume", "pos1", "pos2",
             "mine", "fill", "house", "prompt", "dc", "run", "dismiss", "mode", "update", "reload"
     );
@@ -211,6 +211,58 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                 String newName = String.join(" ", Arrays.copyOfRange(args, 1, args.length));
                 botManager.renameBot(bot, newName);
                 player.sendMessage(Component.text("已將隨從 #" + bot.getBotNumber() + " 重新命名為：" + bot.getShortLabel(), NamedTextColor.GREEN));
+            }
+            case "skin" -> {
+                BotInstance bot = requireBot(player, explicitTarget, label);
+                if (bot == null) {
+                    return true;
+                }
+                if (args.length < 2) {
+                    String currentSkin = (bot.getSkinName() == null) ? "跟隨召喚者" : bot.getSkinName();
+                    player.sendMessage(msg(
+                            "command.skin-current", NamedTextColor.AQUA,
+                            "目前皮膚：" + currentSkin + "（用法：/" + label + " skin <玩家名稱|reset> [@編號]）",
+                            "skin", currentSkin,
+                            "label", label
+                    ));
+                    return true;
+                }
+                String rawSkin = args[1].trim();
+                boolean reset = rawSkin.equalsIgnoreCase("reset") || rawSkin.equalsIgnoreCase("default") || rawSkin.equalsIgnoreCase("self");
+                String targetSkin = reset ? null : rawSkin;
+                if (!reset && !rawSkin.matches("^[A-Za-z0-9_]{3,16}$")) {
+                    player.sendMessage(msg(
+                            "command.skin-invalid", NamedTextColor.RED,
+                            "無效的玩家名稱格式，請輸入 3～16 碼英數或底線。",
+                            "name", rawSkin
+                    ));
+                    return true;
+                }
+                boolean appliedToMannequin = botManager.setBotSkin(bot, targetSkin, player, () -> {
+                    if (player.isOnline()) {
+                        player.sendMessage(msg(
+                                reset ? "command.skin-reset" : "command.skin-updated",
+                                NamedTextColor.GREEN,
+                                reset
+                                        ? "已重設隨從 " + bot.getShortLabel() + " 的皮膚為跟隨召喚者。"
+                                        : "已將隨從 " + bot.getShortLabel() + " 的皮膚切換為：" + targetSkin,
+                                "bot", bot.getShortLabel(),
+                                "skin", targetSkin == null ? "" : targetSkin
+                        ));
+                    }
+                });
+                if (!appliedToMannequin) {
+                    player.sendMessage(msg(
+                            "command.skin-not-mannequin", NamedTextColor.YELLOW,
+                            "目前隨從為原版村民外觀（config.yml 可設 appearance.entity-type: mannequin），已儲存皮膚設定將於下次召喚人偶時生效。"
+                    ));
+                } else if (!reset) {
+                    player.sendMessage(msg(
+                            "command.skin-applying", NamedTextColor.GRAY,
+                            "正在套用玩家皮膚：" + targetSkin + "...",
+                            "skin", targetSkin
+                    ));
+                }
             }
             case "invmode" -> {
                 if (!botManager.getConfig().isAllowPlayerInventoryModeSwitch()
@@ -798,6 +850,7 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage(Component.text("/" + label + " rename <名稱> [@編號] - 幫隨從取名方便辨識", NamedTextColor.GRAY));
         sender.sendMessage(Component.text("/" + label + " gui / build - 開啟控制介面或建築管理面板", NamedTextColor.GRAY));
         sender.sendMessage(Component.text("/" + label + " inv - 開啟隨從背包（共用/獨立）", NamedTextColor.GRAY));
+        sender.sendMessage(Component.text("/" + label + " skin <玩家名稱|reset> - 切換隨從玩家皮膚（預設跟隨召喚者）", NamedTextColor.GRAY));
         sender.sendMessage(Component.text("/" + label + " invmode <shared|player|independent> - 切換背包模式", NamedTextColor.GRAY));
         sender.sendMessage(Component.text("/" + label + " follow / pickup / stop / resume - 跟隨/撿物/停止/繼續", NamedTextColor.GRAY));
         sender.sendMessage(Component.text("/" + label + " pos1 / pos2 [h... | <x> <y> <z>] - 設定選區端點", NamedTextColor.GRAY));
@@ -891,6 +944,13 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
             filterPrefix(completions, Arrays.asList("upload", "fetch"), args[1]);
         } else if (args.length == 2 && args[0].equalsIgnoreCase("invmode")) {
             filterPrefix(completions, Arrays.asList("shared", "player", "independent"), args[1]);
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("skin")) {
+            List<String> candidates = new ArrayList<>();
+            candidates.add("reset");
+            for (Player online : Bukkit.getOnlinePlayers()) {
+                candidates.add(online.getName());
+            }
+            filterPrefix(completions, candidates, args[1]);
         } else if (args.length == 2 && (args[0].equalsIgnoreCase("select") || args[0].equalsIgnoreCase("dismiss"))
                 && sender instanceof Player player) {
             List<String> candidates = new ArrayList<>();

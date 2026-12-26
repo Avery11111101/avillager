@@ -32,6 +32,12 @@ command:
   update-header: "=== GitHub Update Check (MC {mc_version} | {channel}) ==="
   update-current-version: "Current version: {version}"
   update-latest-version: "Latest version: {tag} [{channel}] ({asset})"
+  skin-current: "Current skin: {skin} (Usage: /{label} skin <player|reset> [@number])"
+  skin-invalid: "Invalid player name format: {name} (must be 3-16 alphanumeric characters or underscores)."
+  skin-applying: "Applying player skin: {skin}..."
+  skin-updated: "Switched bot {bot} skin to: {skin}"
+  skin-reset: "Reset bot {bot} skin to follow its owner."
+  skin-not-mannequin: "This bot uses villager appearance (set appearance.entity-type: mannequin in config.yml). The saved skin will apply when summoning a mannequin."
 
 updater:
   console-found: "[Update Check] New version available ({channel}): {tag} (MC {mc_version}). Run /avillager update install to update."

@@ -1,5 +1,6 @@
 package com.avery.avillager.core;
 
+import com.avery.avillager.api.BotEntityType;
 import com.avery.avillager.api.DropPolicy;
 import com.avery.avillager.api.InventoryMode;
 import com.avery.avillager.i18n.LanguageManager;
@@ -12,6 +13,7 @@ import org.bukkit.configuration.file.FileConfiguration;
 public class PluginConfig {
 
     private String language = LanguageManager.DEFAULT_LANGUAGE;
+    private BotEntityType entityType = BotEntityType.MANNEQUIN;
     private int maxBotsPerPlayer = 1;
     private int inventorySize = 27;
     private InventoryMode defaultInventoryMode = InventoryMode.SHARED;
@@ -34,6 +36,9 @@ public class PluginConfig {
     private boolean allowFreeScaffold = true;
     private double dropAbsorbRadius = 2.5;
     private double pickupScanRadius = 12.0;
+    private boolean requireLineOfSight = true;
+    private double placeReach = 4.5;
+    private double lookAngleTolerance = 25.0;
     private boolean checkBukkitProtectionEvents = true;
 
     private boolean discordEnabled = false;
@@ -53,6 +58,7 @@ public class PluginConfig {
         this.language = LanguageManager.normalizeLanguageCode(
                 config.getString("language", LanguageManager.DEFAULT_LANGUAGE)
         );
+        this.entityType = BotEntityType.fromConfig(config.getString("appearance.entity-type", "mannequin"));
         this.maxBotsPerPlayer = Math.max(1, config.getInt("max-bots-per-player", 1));
         int rawSize = config.getInt("inventory-size", 27);
         this.inventorySize = (rawSize == 54) ? 54 : 27;
@@ -76,6 +82,9 @@ public class PluginConfig {
         this.allowFreeScaffold = config.getBoolean("behavior.allow-free-scaffold", true);
         this.dropAbsorbRadius = Math.max(1.0, config.getDouble("behavior.drop-absorb-radius", 2.5));
         this.pickupScanRadius = Math.max(3.0, config.getDouble("behavior.pickup-scan-radius", 12.0));
+        this.requireLineOfSight = config.getBoolean("behavior.require-line-of-sight", true);
+        this.placeReach = Math.max(2.0, Math.min(8.0, config.getDouble("behavior.place-reach", 4.5)));
+        this.lookAngleTolerance = Math.max(5.0, Math.min(90.0, config.getDouble("behavior.look-angle-tolerance", 25.0)));
         this.checkBukkitProtectionEvents = config.getBoolean("protection.check-bukkit-events", true);
 
         this.discordEnabled = config.getBoolean("discord.enabled", false);
@@ -93,6 +102,7 @@ public class PluginConfig {
     }
 
     public String getLanguage() { return language; }
+    public BotEntityType getEntityType() { return entityType; }
     public int getMaxBotsPerPlayer() { return maxBotsPerPlayer; }
     public int getInventorySize() { return inventorySize; }
     public InventoryMode getDefaultInventoryMode() { return defaultInventoryMode; }
@@ -113,6 +123,9 @@ public class PluginConfig {
     public boolean isAllowFreeScaffold() { return allowFreeScaffold; }
     public double getDropAbsorbRadius() { return dropAbsorbRadius; }
     public double getPickupScanRadius() { return pickupScanRadius; }
+    public boolean isRequireLineOfSight() { return requireLineOfSight; }
+    public double getPlaceReach() { return placeReach; }
+    public double getLookAngleTolerance() { return lookAngleTolerance; }
     public boolean isCheckBukkitProtectionEvents() { return checkBukkitProtectionEvents; }
     public boolean isDiscordEnabled() { return discordEnabled; }
     public String getDiscordBotToken() { return discordBotToken; }

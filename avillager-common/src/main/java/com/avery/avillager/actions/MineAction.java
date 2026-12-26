@@ -21,8 +21,8 @@ import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.enchantments.Enchantment;
+import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
-import org.bukkit.entity.Villager;
 import org.bukkit.inventory.ItemStack;
 import org.jetbrains.annotations.Nullable;
 
@@ -49,11 +49,13 @@ public class MineAction implements BotTask {
     private final List<BlockCoord> queue;
     private final Random random = new Random();
     private final VillagerMover mover;
+    private final TempObstacleManager tempObstacles = new TempObstacleManager();
 
     private int index = 0;
     private int minedCount = 0;
     private int remainingBreakTicks = -1;
     private int swingTimer = 0;
+    private int losBlockedTicks = 0;
     private int currentToolSlot = -1;
     private ItemStack currentToolItem = null;
     private boolean warnedLowDurability = false;
@@ -86,7 +88,7 @@ public class MineAction implements BotTask {
 
     @Override
     public void tick(BotInstance bot) {
-        Villager villager = bot.getEntity();
+        LivingEntity villager = bot.getEntity();
         Player owner = Bukkit.getPlayer(bot.getOwnerUuid());
         if (villager == null || owner == null || !owner.isOnline()) {
             bot.setPaused(true);
@@ -106,6 +108,7 @@ public class MineAction implements BotTask {
         Block targetBlock = findNextTargetBlock(bot, world, owner);
         if (targetBlock == null) {
             if (index >= queue.size()) {
+                tempObstacles.restoreAll(villager, owner, cp, prot);
                 mover.cleanupAll(bot, owner, botManager, cp, prot);
                 adapter.setMainHandItem(villager, null);
                 owner.sendMessage(Component.text(
@@ -125,9 +128,31 @@ public class MineAction implements BotTask {
             return;
         }
 
-        boolean arrived = mover.moveToward(bot, owner, blockCenter, MINE_REACH, 1.15, botManager, cp, prot);
+        double mineReach = config.getPlaceReach();
+        boolean arrived = mover.moveToward(bot, owner, blockCenter, mineReach, 1.15, botManager, cp, prot);
         if (!arrived) {
             return;
+        }
+
+        // 先轉頭看向要挖掘的方塊，並確認無其他方塊遮擋視線
+        LineOfSightChecker.lookAt(villager, blockCenter);
+        if (config.isRequireLineOfSight() && remainingBreakTicks < 0) {
+            LineOfSightChecker.SightResult sight = LineOfSightChecker.checkForBreak(villager, targetBlock, mineReach);
+            if (!sight.visible()) {
+                Block blocker = sight.blockingBlock();
+                if (blocker != null && tempObstacles.removeTemporarily(villager, owner, blocker, cp, prot)) {
+                    losBlockedTicks = 0;
+                    return;
+                }
+                losBlockedTicks++;
+                if (losBlockedTicks >= 40) {
+                    tempObstacles.restoreAll(villager, owner, cp, prot);
+                    losBlockedTicks = 0;
+                    index++;
+                }
+                return;
+            }
+            losBlockedTicks = 0;
         }
 
         if (remainingBreakTicks < 0) {
@@ -195,7 +220,7 @@ public class MineAction implements BotTask {
         return null;
     }
 
-    private void beginMiningBlock(BotInstance bot, Villager villager, Player owner, Block block) {
+    private void beginMiningBlock(BotInstance bot, LivingEntity villager, Player owner, Block block) {
         float hardness = block.getType().getHardness();
         if (hardness < 0.0f) {
             remainingBreakTicks = -1;
@@ -247,7 +272,7 @@ public class MineAction implements BotTask {
 
     private void finishMiningBlock(
             BotInstance bot,
-            Villager villager,
+            LivingEntity villager,
             Player owner,
             Block block,
             World world,
@@ -274,6 +299,7 @@ public class MineAction implements BotTask {
         block.setType(Material.AIR, true);
         cp.logRemoval(owner.getName(), block.getLocation(), oldType, oldData);
         minedCount++;
+        tempObstacles.restoreAll(villager, owner, cp, prot);
 
         for (ItemStack drop : drops) {
             ItemStack leftover = botManager.addItemToBot(bot, drop);
@@ -332,11 +358,12 @@ public class MineAction implements BotTask {
 
     @Override
     public void stop(BotInstance bot) {
-        Villager villager = bot.getEntity();
+        LivingEntity villager = bot.getEntity();
         Player owner = Bukkit.getPlayer(bot.getOwnerUuid());
+        tempObstacles.restoreAll(villager, owner, botManager.getCoreProtect(), botManager.getProtection());
         mover.cleanupAll(bot, owner, botManager, botManager.getCoreProtect(), botManager.getProtection());
         if (villager != null) {
-            villager.getPathfinder().stopPathfinding();
+            BotNavigator.stop(villager);
             adapter.setMainHandItem(villager, null);
         }
         botManager.saveAll();
