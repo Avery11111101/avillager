@@ -25,6 +25,16 @@ public class PluginConfig {
     private int fillIntervalTicks = 5;
     private double mineSpeedMultiplier = 1.0;
     private int toolMinDurabilityReserve = 1;
+    private boolean allowFreeScaffold = true;
+    private double dropAbsorbRadius = 2.5;
+    private double pickupScanRadius = 12.0;
+    private boolean checkBukkitProtectionEvents = true;
+
+    private boolean discordEnabled = false;
+    private String discordBotToken = "";
+    private String discordChannelId = "";
+    private String discordWebhookUrl = "";
+    private int discordMaxFileBytes = 524_288;
 
     public void reload(FileConfiguration config) {
         this.maxBotsPerPlayer = Math.max(1, config.getInt("max-bots-per-player", 1));
@@ -45,6 +55,16 @@ public class PluginConfig {
         this.fillIntervalTicks = Math.max(1, config.getInt("behavior.fill-interval-ticks", 5));
         this.mineSpeedMultiplier = Math.max(0.1, config.getDouble("behavior.mine-speed-multiplier", 1.0));
         this.toolMinDurabilityReserve = Math.max(0, config.getInt("behavior.tool-min-durability-reserve", 1));
+        this.allowFreeScaffold = config.getBoolean("behavior.allow-free-scaffold", true);
+        this.dropAbsorbRadius = Math.max(1.0, config.getDouble("behavior.drop-absorb-radius", 2.5));
+        this.pickupScanRadius = Math.max(3.0, config.getDouble("behavior.pickup-scan-radius", 12.0));
+        this.checkBukkitProtectionEvents = config.getBoolean("protection.check-bukkit-events", true);
+
+        this.discordEnabled = config.getBoolean("discord.enabled", false);
+        this.discordBotToken = config.getString("discord.bot-token", "");
+        this.discordChannelId = config.getString("discord.channel-id", "");
+        this.discordWebhookUrl = config.getString("discord.webhook-url", "");
+        this.discordMaxFileBytes = Math.max(4096, config.getInt("discord.max-file-bytes", 524_288));
     }
 
     public int getMaxBotsPerPlayer() { return maxBotsPerPlayer; }
@@ -62,4 +82,13 @@ public class PluginConfig {
     public int getFillIntervalTicks() { return fillIntervalTicks; }
     public double getMineSpeedMultiplier() { return mineSpeedMultiplier; }
     public int getToolMinDurabilityReserve() { return toolMinDurabilityReserve; }
+    public boolean isAllowFreeScaffold() { return allowFreeScaffold; }
+    public double getDropAbsorbRadius() { return dropAbsorbRadius; }
+    public double getPickupScanRadius() { return pickupScanRadius; }
+    public boolean isCheckBukkitProtectionEvents() { return checkBukkitProtectionEvents; }
+    public boolean isDiscordEnabled() { return discordEnabled; }
+    public String getDiscordBotToken() { return discordBotToken; }
+    public String getDiscordChannelId() { return discordChannelId; }
+    public String getDiscordWebhookUrl() { return discordWebhookUrl; }
+    public int getDiscordMaxFileBytes() { return discordMaxFileBytes; }
 }

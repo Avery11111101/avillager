@@ -2,11 +2,14 @@ package com.avery.avillager.actions;
 
 import com.avery.avillager.api.BotMode;
 import com.avery.avillager.api.VersionAdapter;
+import com.avery.avillager.compat.CoreProtectBridge;
+import com.avery.avillager.compat.RegionProtectionBridge;
 import com.avery.avillager.core.BlockRegion;
 import com.avery.avillager.core.BlockRegion.BlockCoord;
 import com.avery.avillager.core.BotInstance;
 import com.avery.avillager.core.BotManager;
 import com.avery.avillager.core.BotTask;
+import com.avery.avillager.core.InventoryHelper;
 import com.avery.avillager.core.PluginConfig;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -16,6 +19,7 @@ import org.bukkit.Material;
 import org.bukkit.SoundCategory;
 import org.bukkit.World;
 import org.bukkit.block.Block;
+import org.bukkit.block.data.BlockData;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Villager;
@@ -28,14 +32,13 @@ import java.util.Random;
 
 /**
  * 選區逐格挖掘任務（慢速擬真模式）：
+ * - 不直接傳送村民到目標方塊，改由 {@link VillagerMover} 墊方塊移動並在結束後挖回。
+ * - 挖掘前檢查擁有者的領地/世界保護權限，破壞後寫入 CoreProtect ({@code /co i}) 紀錄。
  * - 生存模式：自動從背包挑選最佳工具、依破壞速度等待 tick、扣耐久、收掉落物進背包。
- * - 創造模式：不消耗工具耐久，快速清理選區目標方塊。
  */
 public class MineAction implements BotTask {
 
     private static final double MINE_REACH = 4.5;
-    private static final double TELEPORT_THRESHOLD = 16.0;
-    private static final int STUCK_TELEPORT_TICKS = 60;
     private static final int SAVE_EVERY_BLOCKS = 8;
 
     private final PluginConfig config;
@@ -45,16 +48,17 @@ public class MineAction implements BotTask {
     private final @Nullable Material targetFilter;
     private final List<BlockCoord> queue;
     private final Random random = new Random();
+    private final VillagerMover mover;
 
     private int index = 0;
     private int minedCount = 0;
-    private int stuckTicks = 0;
     private int remainingBreakTicks = -1;
     private int swingTimer = 0;
     private int currentToolSlot = -1;
     private ItemStack currentToolItem = null;
     private boolean warnedLowDurability = false;
     private boolean warnedUnloadedChunk = false;
+    private boolean warnedPermission = false;
 
     public MineAction(
             PluginConfig config,
@@ -69,12 +73,14 @@ public class MineAction implements BotTask {
         this.region = region;
         this.targetFilter = targetFilter;
         this.queue = region.toTopDownCoords();
+        this.mover = new VillagerMover(config.isAllowFreeScaffold());
     }
 
     @Override
     public void start(BotInstance bot) {
         this.index = 0;
         this.minedCount = 0;
+        this.warnedPermission = false;
         resetBlockState();
     }
 
@@ -94,9 +100,13 @@ public class MineAction implements BotTask {
             return;
         }
 
+        CoreProtectBridge cp = botManager.getCoreProtect();
+        RegionProtectionBridge prot = botManager.getProtection();
+
         Block targetBlock = findNextTargetBlock(world, owner);
         if (targetBlock == null) {
             if (index >= queue.size()) {
+                mover.cleanupAll(bot, owner, cp, prot);
                 adapter.setMainHandItem(villager, null);
                 owner.sendMessage(Component.text(
                         "挖掘任務完成！共挖掘 " + minedCount + " 個方塊。",
@@ -110,26 +120,25 @@ public class MineAction implements BotTask {
 
         Location blockCenter = targetBlock.getLocation().add(0.5, 0.5, 0.5);
         if (!villager.getWorld().equals(world)) {
-            villager.teleport(findSafeStandLocation(blockCenter));
+            owner.sendMessage(Component.text("隨從與挖掘選區不在同一世界，已暫停挖掘。", NamedTextColor.YELLOW));
+            bot.setPaused(true);
             return;
         }
 
-        double distSq = villager.getLocation().distanceSquared(blockCenter);
-        if (distSq > MINE_REACH * MINE_REACH) {
-            stuckTicks++;
-            if (distSq > TELEPORT_THRESHOLD * TELEPORT_THRESHOLD || stuckTicks >= STUCK_TELEPORT_TICKS) {
-                villager.teleport(findSafeStandLocation(blockCenter));
-                stuckTicks = 0;
-            } else {
-                villager.getPathfinder().moveTo(blockCenter, 1.15);
-            }
+        boolean arrived = mover.moveToward(bot, owner, blockCenter, MINE_REACH, 1.15, cp, prot);
+        if (!arrived) {
             return;
         }
-
-        stuckTicks = 0;
-        villager.getPathfinder().stopPathfinding();
 
         if (remainingBreakTicks < 0) {
+            if (!prot.canBreak(owner, targetBlock)) {
+                if (!warnedPermission) {
+                    owner.sendMessage(Component.text("偵測到無領地或世界保護權限，隨從將跳過受保護的方塊。", NamedTextColor.RED));
+                    warnedPermission = true;
+                }
+                index++;
+                return;
+            }
             beginMiningBlock(bot, villager, owner, targetBlock);
             if (remainingBreakTicks < 0) {
                 index++;
@@ -146,7 +155,7 @@ public class MineAction implements BotTask {
 
         remainingBreakTicks--;
         if (remainingBreakTicks <= 0) {
-            finishMiningBlock(bot, villager, owner, targetBlock, world);
+            finishMiningBlock(bot, villager, owner, targetBlock, world, cp, prot);
             index++;
             resetBlockState();
         }
@@ -235,12 +244,26 @@ public class MineAction implements BotTask {
         );
     }
 
-    private void finishMiningBlock(BotInstance bot, Villager villager, Player owner, Block block, World world) {
+    private void finishMiningBlock(
+            BotInstance bot,
+            Villager villager,
+            Player owner,
+            Block block,
+            World world,
+            CoreProtectBridge cp,
+            RegionProtectionBridge prot
+    ) {
+        if (!prot.canBreak(owner, block)) {
+            return;
+        }
         Location dropLoc = block.getLocation().add(0.5, 0.5, 0.5);
+        BlockData oldData = block.getBlockData();
+        Material oldType = block.getType();
         world.playSound(dropLoc, block.getBlockSoundGroup().getBreakSound(), SoundCategory.BLOCKS, 0.8f, 1.0f);
 
         if (bot.getMode() == BotMode.CREATIVE) {
             block.setType(Material.AIR, true);
+            cp.logRemoval(owner.getName(), block.getLocation(), oldType, oldData);
             minedCount++;
             return;
         }
@@ -248,10 +271,11 @@ public class MineAction implements BotTask {
         ItemStack tool = (currentToolItem == null) ? new ItemStack(Material.AIR) : currentToolItem;
         Collection<ItemStack> drops = block.getDrops(tool, villager);
         block.setType(Material.AIR, true);
+        cp.logRemoval(owner.getName(), block.getLocation(), oldType, oldData);
         minedCount++;
 
         for (ItemStack drop : drops) {
-            ItemStack leftover = addToBotInventory(bot.getInventoryContents(), drop);
+            ItemStack leftover = InventoryHelper.addItem(bot.getInventoryContents(), drop);
             if (leftover != null && leftover.getAmount() > 0) {
                 world.dropItemNaturally(dropLoc, leftover);
             }
@@ -264,64 +288,18 @@ public class MineAction implements BotTask {
                 adapter.setMainHandItem(villager, updated);
                 int remaining = ToolSelector.getRemainingDurability(updated);
                 if (remaining >= 0 && remaining <= config.getToolMinDurabilityReserve() && !warnedLowDurability) {
-                    owner.sendMessage(Component.text(
-                            "隨從工具（" + updated.getType().name() + "）耐久剩餘 " + remaining + "，已觸發保護機制。",
-                            NamedTextColor.GOLD
-                    ));
+                    owner.sendMessage(Component.text("隨從工具（", NamedTextColor.GOLD)
+                            .append(InventoryHelper.itemName(updated.getType()).color(NamedTextColor.WHITE))
+                            .append(Component.text("）耐久剩餘 " + remaining + "，已觸發保護機制。", NamedTextColor.GOLD)));
                     warnedLowDurability = true;
                 }
             }
         }
 
+        botManager.syncOpenInventoryViews(bot);
         if (minedCount % SAVE_EVERY_BLOCKS == 0) {
             botManager.saveAll();
         }
-    }
-
-    private ItemStack addToBotInventory(ItemStack[] inventory, ItemStack toAdd) {
-        if (toAdd == null || toAdd.getType().isAir() || toAdd.getAmount() <= 0) {
-            return null;
-        }
-        ItemStack remaining = toAdd.clone();
-
-        // 先疊加至現有相同物品格位
-        for (int i = 0; i < inventory.length; i++) {
-            ItemStack existing = inventory[i];
-            if (existing == null || !existing.isSimilar(remaining)) {
-                continue;
-            }
-            int maxStack = existing.getMaxStackSize();
-            int space = maxStack - existing.getAmount();
-            if (space <= 0) {
-                continue;
-            }
-            int move = Math.min(space, remaining.getAmount());
-            existing.setAmount(existing.getAmount() + move);
-            remaining.setAmount(remaining.getAmount() - move);
-            if (remaining.getAmount() <= 0) {
-                return null;
-            }
-        }
-
-        // 再填入空格位
-        for (int i = 0; i < inventory.length; i++) {
-            if (inventory[i] == null || inventory[i].getType().isAir()) {
-                int maxStack = remaining.getMaxStackSize();
-                int move = Math.min(maxStack, remaining.getAmount());
-                ItemStack placed = remaining.clone();
-                placed.setAmount(move);
-                inventory[i] = placed;
-                remaining.setAmount(remaining.getAmount() - move);
-                if (remaining.getAmount() <= 0) {
-                    return null;
-                }
-            }
-        }
-        return remaining;
-    }
-
-    private Location findSafeStandLocation(Location blockCenter) {
-        return blockCenter.clone().add(0, 1.0, 0);
     }
 
     private void resetBlockState() {
@@ -334,6 +312,8 @@ public class MineAction implements BotTask {
     @Override
     public void stop(BotInstance bot) {
         Villager villager = bot.getEntity();
+        Player owner = Bukkit.getPlayer(bot.getOwnerUuid());
+        mover.cleanupAll(bot, owner, botManager.getCoreProtect(), botManager.getProtection());
         if (villager != null) {
             villager.getPathfinder().stopPathfinding();
             adapter.setMainHandItem(villager, null);

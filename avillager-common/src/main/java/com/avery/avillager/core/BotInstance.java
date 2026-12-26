@@ -22,6 +22,7 @@ public class BotInstance {
     private Location pos1;
     private Location pos2;
     private BotTask currentTask;
+    private BuildJob buildJob;
     private boolean paused;
 
     /** 近期攻擊擁有者的威脅實體 UUID 與過期時間戳（毫秒） */
@@ -61,6 +62,8 @@ public class BotInstance {
     public BlockRegion getRegion() { return BlockRegion.fromLocations(pos1, pos2); }
 
     public BotTask getCurrentTask() { return currentTask; }
+    public BuildJob getBuildJob() { return buildJob; }
+    public void setBuildJob(BuildJob buildJob) { this.buildJob = buildJob; }
     public boolean isPaused() { return paused; }
     public void setPaused(boolean paused) { this.paused = paused; }
 

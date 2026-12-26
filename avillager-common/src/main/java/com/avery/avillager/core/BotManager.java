@@ -2,16 +2,23 @@ package com.avery.avillager.core;
 
 import com.avery.avillager.api.BotMode;
 import com.avery.avillager.api.VersionAdapter;
+import com.avery.avillager.compat.CoreProtectBridge;
+import com.avery.avillager.compat.RegionProtectionBridge;
+import com.avery.avillager.gui.BotInventoryGui;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.NamespacedKey;
+import org.bukkit.Sound;
+import org.bukkit.SoundCategory;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Entity;
+import org.bukkit.entity.Item;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Villager;
+import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -30,6 +37,8 @@ public class BotManager {
     private final JavaPlugin plugin;
     private final PluginConfig config;
     private final VersionAdapter adapter;
+    private final CoreProtectBridge coreProtect;
+    private final RegionProtectionBridge protection;
     private final NamespacedKey botIdKey;
     private final NamespacedKey ownerKey;
     private final File dataFile;
@@ -42,6 +51,8 @@ public class BotManager {
         this.plugin = plugin;
         this.config = config;
         this.adapter = adapter;
+        this.coreProtect = new CoreProtectBridge(plugin.getLogger());
+        this.protection = new RegionProtectionBridge(plugin.getLogger(), config.isCheckBukkitProtectionEvents());
         this.botIdKey = new NamespacedKey(plugin, "avillager_id");
         this.ownerKey = new NamespacedKey(plugin, "owner_uuid");
         this.dataFile = new File(plugin.getDataFolder(), "data/bots.yml");
@@ -51,6 +62,13 @@ public class BotManager {
     public NamespacedKey getOwnerKey() { return ownerKey; }
     public PluginConfig getConfig() { return config; }
     public VersionAdapter getAdapter() { return adapter; }
+    public CoreProtectBridge getCoreProtect() { return coreProtect; }
+    public RegionProtectionBridge getProtection() { return protection; }
+    public JavaPlugin getPlugin() { return plugin; }
+
+    public void reloadProtectionSettings() {
+        this.protection.setCheckBukkitEvents(config.isCheckBukkitProtectionEvents());
+    }
 
     public boolean canAccess(Player player, BotInstance bot) {
         return player.getUniqueId().equals(bot.getOwnerUuid()) || player.hasPermission(ADMIN_PERMISSION);
@@ -170,6 +188,7 @@ public class BotManager {
     public void tickAll() {
         tickCounter++;
         boolean refreshVanillaState = (tickCounter % 20 == 0);
+        boolean absorbDrops = (tickCounter % 5 == 0);
         for (BotInstance bot : botsById.values()) {
             Villager villager = bot.getEntity();
             if (villager != null) {
@@ -179,8 +198,56 @@ public class BotManager {
                 if (refreshVanillaState) {
                     adapter.clearVanillaGoals(villager);
                 }
+                if (absorbDrops) {
+                    absorbNearbyDrops(bot, villager);
+                }
             }
             bot.tick();
+        }
+    }
+
+    /**
+     * 丟物品到村民身邊時，自動吸進 27 格背包（跨組堆疊並同步開啟中的背包 GUI）。
+     */
+    private void absorbNearbyDrops(BotInstance bot, Villager villager) {
+        double radius = config.getDropAbsorbRadius();
+        boolean changed = false;
+        for (Entity entity : villager.getNearbyEntities(radius, radius, radius)) {
+            if (!(entity instanceof Item item) || !item.isValid() || item.isDead()) {
+                continue;
+            }
+            ItemStack stack = item.getItemStack();
+            if (stack.getType().isAir() || stack.getAmount() <= 0) {
+                continue;
+            }
+            if (!InventoryHelper.hasSpaceFor(bot.getInventoryContents(), stack)) {
+                continue;
+            }
+            ItemStack leftover = InventoryHelper.addItem(bot.getInventoryContents(), stack);
+            if (leftover == null || leftover.getAmount() <= 0) {
+                item.remove();
+                changed = true;
+            } else if (leftover.getAmount() < stack.getAmount()) {
+                item.setItemStack(leftover);
+                changed = true;
+            }
+        }
+        if (changed) {
+            villager.getWorld().playSound(villager.getLocation(), Sound.ENTITY_ITEM_PICKUP, SoundCategory.NEUTRAL, 0.7f, 1.2f);
+            syncOpenInventoryViews(bot);
+            saveAll();
+        }
+    }
+
+    /**
+     * 若有玩家正開著該隨從的背包介面，立即同步內容避免關閉時覆蓋掉剛剛吸收或消耗的物品。
+     */
+    public void syncOpenInventoryViews(BotInstance bot) {
+        for (Player online : Bukkit.getOnlinePlayers()) {
+            InventoryHolder holder = online.getOpenInventory().getTopInventory().getHolder();
+            if (holder instanceof BotInventoryGui invGui && invGui.getBot().getBotId().equals(bot.getBotId())) {
+                InventoryHelper.syncToOpenInventory(online.getOpenInventory().getTopInventory(), bot.getInventoryContents());
+            }
         }
     }
 
