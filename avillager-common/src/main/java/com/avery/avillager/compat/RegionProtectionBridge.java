@@ -26,8 +26,19 @@ public final class RegionProtectionBridge {
     private boolean worldGuardAvailable;
     private Object worldGuardPlugin;
     private Method wgCreateQuery;
+    private Method wgWrapPlayer;
     private Method wgTestPlace;
     private Method wgTestBreak;
+    private Method wgTestBuild;
+    private WgMode wgMode = WgMode.NONE;
+
+    private enum WgMode {
+        NONE,
+        PLAYER_BLOCK,
+        PLAYER_LOC_MAT,
+        TEST_BUILD_PLAYER,
+        TEST_BUILD_LOCAL_PLAYER
+    }
 
     private boolean residenceAvailable;
     private Object residenceManager;
@@ -56,14 +67,74 @@ public final class RegionProtectionBridge {
             this.worldGuardPlugin = wg;
             this.wgCreateQuery = wg.getClass().getMethod("createProtectionQuery");
             Object query = wgCreateQuery.invoke(wg);
-            this.wgTestPlace = query.getClass().getMethod("testBlockPlace", Player.class, Block.class);
-            this.wgTestBreak = query.getClass().getMethod("testBlockBreak", Player.class, Block.class);
-            this.worldGuardAvailable = true;
+            Class<?> queryClass = query.getClass();
+
+            // 1. WorldGuard 7.x 常用簽章：testBuild(Location, Player)
+            Method testBuildPlayer = findMethod(queryClass, "testBuild", Location.class, Player.class);
+            if (testBuildPlayer != null) {
+                this.wgTestBuild = testBuildPlayer;
+                this.wgMode = WgMode.TEST_BUILD_PLAYER;
+                this.worldGuardAvailable = true;
+                if (logger != null) {
+                    logger.info("已成功掛鉤 WorldGuard 區域權限檢查（testBuild/Player）。");
+                }
+                return;
+            }
+
+            // 2. WorldGuard 7.x 核心簽章：testBuild(Location, LocalPlayer)
+            Method wrapPlayer = findMethod(wg.getClass(), "wrapPlayer", Player.class);
+            if (wrapPlayer != null) {
+                for (Method m : queryClass.getMethods()) {
+                    if (m.getName().equals("testBuild") && m.getParameterCount() == 2
+                            && m.getParameterTypes()[0] == Location.class) {
+                        this.wgWrapPlayer = wrapPlayer;
+                        this.wgTestBuild = m;
+                        this.wgMode = WgMode.TEST_BUILD_LOCAL_PLAYER;
+                        this.worldGuardAvailable = true;
+                        if (logger != null) {
+                            logger.info("已成功掛鉤 WorldGuard 區域權限檢查（testBuild/LocalPlayer）。");
+                        }
+                        return;
+                    }
+                }
+            }
+
+            // 3. WorldGuard 舊版簽章：testBlockPlace(Player, Location, Material) / testBlockBreak(Player, Location)
+            Method placeLocMat = findMethod(queryClass, "testBlockPlace", Player.class, Location.class, Material.class);
+            Method breakLoc = findMethod(queryClass, "testBlockBreak", Player.class, Location.class);
+            if (placeLocMat != null && breakLoc != null) {
+                this.wgTestPlace = placeLocMat;
+                this.wgTestBreak = breakLoc;
+                this.wgMode = WgMode.PLAYER_LOC_MAT;
+                this.worldGuardAvailable = true;
+                if (logger != null) {
+                    logger.info("已成功掛鉤 WorldGuard 區域權限檢查（testBlockPlace/Location）。");
+                }
+                return;
+            }
+
+            // 4. WorldGuard 更早期簽章：testBlockPlace(Player, Block) / testBlockBreak(Player, Block)
+            Method placeBlock = findMethod(queryClass, "testBlockPlace", Player.class, Block.class);
+            Method breakBlock = findMethod(queryClass, "testBlockBreak", Player.class, Block.class);
+            if (placeBlock != null && breakBlock != null) {
+                this.wgTestPlace = placeBlock;
+                this.wgTestBreak = breakBlock;
+                this.wgMode = WgMode.PLAYER_BLOCK;
+                this.worldGuardAvailable = true;
+                if (logger != null) {
+                    logger.info("已成功掛鉤 WorldGuard 區域權限檢查（testBlockPlace/Block）。");
+                }
+                return;
+            }
+
+            this.worldGuardAvailable = false;
+            this.wgMode = WgMode.NONE;
             if (logger != null) {
-                logger.info("已成功掛鉤 WorldGuard 區域權限檢查。");
+                logger.warning("WorldGuard 掛鉤失敗：找不到相容的 ProtectionQuery 方法，將改用 Bukkit 事件檢查。");
             }
         } catch (ReflectiveOperationException ex) {
             this.worldGuardAvailable = false;
+            this.wgMode = WgMode.NONE;
             if (logger != null) {
                 logger.warning("WorldGuard 掛鉤失敗：" + ex.getMessage());
             }
@@ -161,17 +232,36 @@ public final class RegionProtectionBridge {
     }
 
     private boolean checkWorldGuard(Player owner, Block block, boolean place) {
-        if (!worldGuardAvailable) {
+        if (!worldGuardAvailable || wgMode == WgMode.NONE) {
             return true;
         }
         try {
             Object query = wgCreateQuery.invoke(worldGuardPlugin);
-            Object allowed = place
-                    ? wgTestPlace.invoke(query, owner, block)
-                    : wgTestBreak.invoke(query, owner, block);
+            Object allowed = switch (wgMode) {
+                case TEST_BUILD_PLAYER -> wgTestBuild.invoke(query, block.getLocation(), owner);
+                case TEST_BUILD_LOCAL_PLAYER -> {
+                    Object localPlayer = wgWrapPlayer.invoke(worldGuardPlugin, owner);
+                    yield wgTestBuild.invoke(query, block.getLocation(), localPlayer);
+                }
+                case PLAYER_LOC_MAT -> place
+                        ? wgTestPlace.invoke(query, owner, block.getLocation(), block.getType())
+                        : wgTestBreak.invoke(query, owner, block.getLocation());
+                case PLAYER_BLOCK -> place
+                        ? wgTestPlace.invoke(query, owner, block)
+                        : wgTestBreak.invoke(query, owner, block);
+                case NONE -> Boolean.TRUE;
+            };
             return Boolean.TRUE.equals(allowed);
         } catch (ReflectiveOperationException ignored) {
             return true;
+        }
+    }
+
+    private Method findMethod(Class<?> target, String name, Class<?>... parameterTypes) {
+        try {
+            return target.getMethod(name, parameterTypes);
+        } catch (NoSuchMethodException ignored) {
+            return null;
         }
     }
 
