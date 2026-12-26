@@ -23,6 +23,9 @@ public class PluginConfig {
     private boolean preventOwnerDamage = true;
     private boolean disableTrading = true;
     private DropPolicy dropPolicy = DropPolicy.INHERIT;
+    private boolean autoRespawnNearPlayer = true;
+    private int respawnDelayTicks = 40;
+    private boolean walkBackToDeathLocation = true;
 
     private double followDistance = 3.5;
     private double followTeleportDistance = 20.0;
@@ -69,6 +72,9 @@ public class PluginConfig {
         this.preventOwnerDamage = config.getBoolean("protection.prevent-owner-damage", true);
         this.disableTrading = config.getBoolean("protection.disable-trading", true);
         this.dropPolicy = DropPolicy.fromConfig(config.getString("protection.drop-inventory-on-death", "inherit"));
+        this.autoRespawnNearPlayer = config.getBoolean("death.auto-respawn-near-player", true);
+        this.respawnDelayTicks = Math.max(1, config.getInt("death.respawn-delay-ticks", 40));
+        this.walkBackToDeathLocation = config.getBoolean("death.walk-back-to-death-location", true);
 
         this.followDistance = Math.max(1.5, config.getDouble("behavior.follow-distance", 3.5));
         this.followTeleportDistance = Math.max(8.0, config.getDouble("behavior.follow-teleport-distance", 20.0));
@@ -111,6 +117,9 @@ public class PluginConfig {
     public boolean isPreventOwnerDamage() { return preventOwnerDamage; }
     public boolean isDisableTrading() { return disableTrading; }
     public DropPolicy getDropPolicy() { return dropPolicy; }
+    public boolean isAutoRespawnNearPlayer() { return autoRespawnNearPlayer; }
+    public int getRespawnDelayTicks() { return respawnDelayTicks; }
+    public boolean isWalkBackToDeathLocation() { return walkBackToDeathLocation; }
     public double getFollowDistance() { return followDistance; }
     public double getFollowTeleportDistance() { return followTeleportDistance; }
     public boolean isGuardEnabled() { return guardEnabled; }

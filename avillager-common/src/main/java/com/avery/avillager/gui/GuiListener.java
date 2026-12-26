@@ -57,7 +57,7 @@ public class GuiListener implements Listener {
         }
 
         if (holder instanceof BuildManagerGui buildGui) {
-            handleBuildManagerClick(player, buildGui.getBot(), event.getRawSlot(), event.isShiftClick());
+            handleBuildManagerClick(player, buildGui.getOwnerUuid(), buildGui.getBot(), event.getRawSlot(), event.isShiftClick());
             return;
         }
 
@@ -174,39 +174,60 @@ public class GuiListener implements Listener {
         }
     }
 
-    private void handleBuildManagerClick(Player player, BotInstance bot, int slot, boolean shiftClick) {
-        if (!botManager.canAccess(player, bot)) {
+    private void handleBuildManagerClick(Player player, java.util.UUID ownerUuid, BotInstance bot, int slot, boolean shiftClick) {
+        boolean isOwner = player.getUniqueId().equals(ownerUuid);
+        boolean canManage = (bot != null) ? botManager.canAccess(player, bot)
+                : (isOwner || player.hasPermission(BotManager.ADMIN_PERMISSION));
+        if (!canManage) {
             player.closeInventory();
-            player.sendMessage(Component.text("你沒有權限操作這隻隨從。", NamedTextColor.RED));
+            player.sendMessage(Component.text("你沒有權限操作這個建築面板。", NamedTextColor.RED));
             return;
         }
 
         switch (slot) {
             case BuildManagerGui.SLOT_RESUME -> {
-                resumeBuildOrTask(player, bot);
+                BotInstance target = (bot != null) ? bot : botManager.getPrimaryBot(ownerUuid);
+                BuildJob job = botManager.getBuildJob(ownerUuid);
+                if (target == null) {
+                    if (job == null || job.isCompleted()) {
+                        player.sendMessage(Component.text("目前沒有可繼續的建築，請先建立木屋或讀取藍圖。", NamedTextColor.YELLOW));
+                        return;
+                    }
+                    target = botManager.summonBot(player, BotMode.SURVIVAL);
+                    if (target == null) {
+                        return;
+                    }
+                }
+                resumeBuildOrTask(player, target);
                 player.closeInventory();
             }
             case BuildManagerGui.SLOT_PAUSE -> {
-                BuildJob job = bot.getBuildJob();
+                BuildJob job = botManager.getBuildJob(ownerUuid);
                 if (job == null) {
                     player.sendMessage(Component.text("目前沒有進行中的建築任務。", NamedTextColor.YELLOW));
                 } else {
                     job.setPaused(true);
-                    if (bot.getCurrentTask() instanceof FillAction) {
-                        bot.setPaused(true);
+                    for (BotInstance b : botManager.getBotsByOwner(ownerUuid)) {
+                        if (b.getCurrentTask() instanceof FillAction) {
+                            b.setPaused(true);
+                        }
                     }
+                    botManager.saveAll();
                     player.sendMessage(Component.text("已暫停建築並保留進度：" + job.formatProgress(), NamedTextColor.YELLOW));
                 }
                 BuildManagerGui.open(player, bot, botManager);
             }
             case BuildManagerGui.SLOT_MISSING -> {
-                BuildJob job = bot.getBuildJob();
+                BuildJob job = botManager.getBuildJob(ownerUuid);
                 if (job == null) {
                     player.sendMessage(Component.text("目前沒有進行中的建築任務。", NamedTextColor.YELLOW));
                     return;
                 }
                 World world = Bukkit.getWorld(job.getWorldUuid());
-                Map<Material, Integer> missing = job.calculateMissingMaterials(world, botManager.getEffectiveInventory(bot));
+                org.bukkit.inventory.ItemStack[] inv = (bot != null)
+                        ? botManager.getEffectiveInventory(bot)
+                        : botManager.getSharedInventory(ownerUuid);
+                Map<Material, Integer> missing = job.calculateMissingMaterials(world, inv);
                 if (missing.isEmpty()) {
                     player.sendMessage(Component.text("隨從背包內建材充足，可繼續施工！", NamedTextColor.GREEN));
                 } else {
@@ -218,7 +239,7 @@ public class GuiListener implements Listener {
             case BuildManagerGui.SLOT_DC_FETCH -> {
                 player.closeInventory();
                 player.sendMessage(Component.text("正在從 Discord 讀取最新藍圖，請稍候...", NamedTextColor.AQUA));
-                Location origin = player.getLocation().getBlock().getLocation();
+                Location origin = botManager.resolveBuildOrigin(player);
                 discordService.fetchBlueprintAsync(botManager.getConfig(), null).thenAccept(result ->
                         Bukkit.getScheduler().runTask(botManager.getPlugin(), () -> {
                             if (!result.success()) {
@@ -232,20 +253,44 @@ public class GuiListener implements Listener {
                                 player.sendMessage(Component.text("藍圖解析失敗：" + parsed.errorMessage(), NamedTextColor.RED));
                                 return;
                             }
-                            bot.setTask(new FillAction(
-                                    botManager.getConfig(),
-                                    botManager.getAdapter(),
-                                    botManager,
-                                    origin.getWorld().getUID(),
-                                    parsed.blocks(),
-                                    parsed.label()
-                            ));
-                            player.sendMessage(Component.text(
-                                    "已從 Discord 讀取「" + parsed.label() + "」（共 " + parsed.blocks().size() + " 格）並開始施工！",
-                                    NamedTextColor.GREEN
-                            ));
+                            BuildJob newJob = new BuildJob(origin.getWorld().getUID(), parsed.blocks(), parsed.label());
+                            botManager.setBuildJob(ownerUuid, newJob);
+                            botManager.saveAll();
+                            BotInstance target = (bot != null) ? bot : botManager.getPrimaryBot(ownerUuid);
+                            if (target != null) {
+                                target.setTask(new FillAction(botManager.getConfig(), botManager.getAdapter(), botManager, newJob));
+                                player.sendMessage(Component.text(
+                                        "已從 Discord 讀取「" + parsed.label() + "」（共 " + parsed.blocks().size() + " 格）並開始施工！",
+                                        NamedTextColor.GREEN
+                                ));
+                            } else {
+                                player.sendMessage(Component.text(
+                                        "已從 Discord 讀取「" + parsed.label() + "」（共 " + parsed.blocks().size() + " 格）並預存藍圖！召喚隨從後即可開始施工。",
+                                        NamedTextColor.GREEN
+                                ));
+                            }
                         })
                 );
+            }
+            case BuildManagerGui.SLOT_SET_ORIGIN -> {
+                Location newOrigin = player.getLocation().getBlock().getLocation();
+                botManager.setBuildOrigin(ownerUuid, newOrigin);
+                BuildJob existing = botManager.getBuildJob(ownerUuid);
+                if (existing != null && existing.getPlacedCount() == 0 && existing.relocateOrigin(
+                        newOrigin.getBlockX(), newOrigin.getBlockY(), newOrigin.getBlockZ())) {
+                    botManager.saveAll();
+                    player.sendMessage(Component.text(
+                            "已設定建築起點：(" + newOrigin.getBlockX() + ", " + newOrigin.getBlockY() + ", " + newOrigin.getBlockZ()
+                                    + ")，並已將尚未開工的藍圖平移至新起點！",
+                            NamedTextColor.GREEN
+                    ));
+                } else {
+                    player.sendMessage(Component.text(
+                            "已設定預設建築起點：(" + newOrigin.getBlockX() + ", " + newOrigin.getBlockY() + ", " + newOrigin.getBlockZ() + ")。",
+                            NamedTextColor.AQUA
+                    ));
+                }
+                BuildManagerGui.open(player, bot, botManager);
             }
             case BuildManagerGui.SLOT_NEW_HOUSE -> {
                 startDefaultHouse(player, bot);
@@ -256,15 +301,48 @@ public class GuiListener implements Listener {
                     player.sendMessage(Component.text("為避免誤操作，請使用「Shift + 左鍵」點擊以確認清除建築任務。", NamedTextColor.YELLOW));
                     return;
                 }
-                if (bot.getCurrentTask() instanceof FillAction) {
-                    bot.setTask(null);
-                }
-                bot.setBuildJob(null);
-                botManager.saveAll();
+                botManager.clearBuildJob(ownerUuid);
                 player.sendMessage(Component.text("已清除建築任務與保留進度。", NamedTextColor.GRAY));
                 BuildManagerGui.open(player, bot, botManager);
             }
-            case BuildManagerGui.SLOT_BACK -> ControlGui.open(player, bot, botManager);
+            case BuildManagerGui.SLOT_COOP_SUMMON -> {
+                BuildJob job = botManager.getBuildJob(ownerUuid);
+                if (job == null || job.isCompleted()) {
+                    player.sendMessage(Component.text("目前沒有進行中的建築，請先建立木屋或讀取藍圖。", NamedTextColor.YELLOW));
+                    return;
+                }
+                int currentCount = botManager.getBotsByOwner(ownerUuid).size();
+                if (currentCount < botManager.getConfig().getMaxBotsPerPlayer()
+                        || player.hasPermission(BotManager.ADMIN_PERMISSION)) {
+                    BotMode summonMode = (bot != null) ? bot.getMode() : BotMode.SURVIVAL;
+                    BotInstance extra = botManager.summonBot(player, summonMode);
+                    if (extra != null) {
+                        extra.setTask(new FillAction(botManager.getConfig(), botManager.getAdapter(), botManager, job));
+                        player.sendMessage(Component.text(
+                                "已召喚協作隨從 " + extra.getShortLabel() + " 加入「" + job.getLabel() + "」！",
+                                NamedTextColor.GREEN
+                        ));
+                    }
+                } else {
+                    player.sendMessage(Component.text(
+                            "已達隨從召喚上限（" + botManager.getConfig().getMaxBotsPerPlayer() + " 隻），將改為召集你現有的隨從一同協作。",
+                            NamedTextColor.YELLOW
+                    ));
+                }
+                int joined = botManager.joinBotsToBuild(player, job);
+                player.sendMessage(Component.text(
+                        "目前共有 " + job.getActiveWorkerCount() + " 隻隨從協作施工（本次新加入 " + joined + " 隻）。",
+                        NamedTextColor.AQUA
+                ));
+                BuildManagerGui.open(player, bot != null ? bot : botManager.getPrimaryBot(ownerUuid), botManager);
+            }
+            case BuildManagerGui.SLOT_BACK -> {
+                if (bot != null) {
+                    ControlGui.open(player, bot, botManager);
+                } else {
+                    player.closeInventory();
+                }
+            }
             default -> {
                 // 忽略其他格位
             }
@@ -272,21 +350,31 @@ public class GuiListener implements Listener {
     }
 
     private void startDefaultHouse(Player player, BotInstance bot) {
-        Location origin = player.getLocation().getBlock().getLocation();
+        Location origin = botManager.resolveBuildOrigin(player);
         var plan = HouseBlueprint.generate(origin, "cottage", 9, 7, 4, "gable", Material.OAK_PLANKS);
-        bot.setTask(new FillAction(
-                botManager.getConfig(),
-                botManager.getAdapter(),
-                botManager,
-                origin.getWorld().getUID(),
-                plan,
-                "建造 cottage 房屋（gable）"
-        ));
-        player.sendMessage(Component.text("已開始建造斜頂木屋（共 " + plan.size() + " 格）。", NamedTextColor.GREEN));
+        BuildJob job = new BuildJob(origin.getWorld().getUID(), plan, "建造 cottage 房屋（gable）");
+        botManager.setBuildJob(player.getUniqueId(), job);
+        botManager.saveAll();
+        BotInstance target = (bot != null) ? bot : botManager.getPrimaryBot(player.getUniqueId());
+        if (target != null) {
+            target.setTask(new FillAction(botManager.getConfig(), botManager.getAdapter(), botManager, job));
+            player.sendMessage(Component.text(
+                    "已開始建造斜頂木屋（共 " + plan.size() + " 格，起點："
+                            + origin.getBlockX() + ", " + origin.getBlockY() + ", " + origin.getBlockZ() + "）。",
+                    NamedTextColor.GREEN
+            ));
+        } else {
+            player.sendMessage(Component.text(
+                    "已預先建立斜頂木屋藍圖（共 " + plan.size() + " 格，起點："
+                            + origin.getBlockX() + ", " + origin.getBlockY() + ", " + origin.getBlockZ()
+                            + "），召喚隨從後即可開始施工！",
+                    NamedTextColor.GREEN
+            ));
+        }
     }
 
     private void resumeBuildOrTask(Player player, BotInstance bot) {
-        BuildJob job = bot.getBuildJob();
+        BuildJob job = botManager.getBuildJob(bot.getOwnerUuid());
         if (job != null && !job.isCompleted()) {
             if (bot.getCurrentTask() instanceof FillAction fill && fill.getJob() == job) {
                 job.setPaused(false);

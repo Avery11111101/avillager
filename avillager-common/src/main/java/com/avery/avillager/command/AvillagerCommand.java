@@ -282,12 +282,7 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                     ControlGui.open(player, bot, botManager);
                 }
             }
-            case "build" -> {
-                BotInstance bot = requireBot(player, explicitTarget, label);
-                if (bot != null) {
-                    BuildManagerGui.open(player, bot, botManager);
-                }
-            }
+            case "build" -> handleBuildCommand(player, explicitTarget, Arrays.copyOfRange(args, 1, args.length), label);
             case "inv" -> {
                 BotInstance bot = requireBot(player, explicitTarget, label);
                 if (bot != null) {
@@ -318,7 +313,7 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
             case "resume" -> {
                 BotInstance bot = requireBot(player, explicitTarget, label);
                 if (bot != null) {
-                    BuildJob job = bot.getBuildJob();
+                    BuildJob job = botManager.getBuildJob(bot.getOwnerUuid());
                     if (job != null && !job.isCompleted()) {
                         if (bot.getCurrentTask() instanceof FillAction fill && fill.getJob() == job) {
                             job.setPaused(false);
@@ -485,8 +480,80 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
         ));
     }
 
+    private void handleBuildCommand(Player player, BotInstance explicitTarget, String[] buildArgs, String label) {
+        if (buildArgs.length == 0) {
+            BotInstance bot = (explicitTarget != null) ? explicitTarget : botManager.getPrimaryBot(player.getUniqueId());
+            BuildManagerGui.open(player, bot, botManager);
+            return;
+        }
+        String sub = buildArgs[0].toLowerCase(Locale.ROOT);
+        if (sub.equals("origin")) {
+            Location foot = player.getLocation().getBlock().getLocation();
+            PositionArgsParser.ParseResult parsed = PositionArgsParser.parse(
+                    Arrays.copyOfRange(buildArgs, 1, buildArgs.length),
+                    foot.getBlockX(), foot.getBlockY(), foot.getBlockZ()
+            );
+            if (!parsed.isValid()) {
+                player.sendMessage(Component.text(parsed.errorMessage(), NamedTextColor.RED));
+                return;
+            }
+            Location target = switch (parsed.mode()) {
+                case FOOT -> foot;
+                case TARGET_BLOCK -> {
+                    Block hit = player.getTargetBlockExact(PositionArgsParser.MAX_TARGET_DISTANCE, FluidCollisionMode.NEVER);
+                    yield (hit != null) ? hit.getLocation() : null;
+                }
+                case COORDINATES -> new Location(player.getWorld(), parsed.x(), parsed.y(), parsed.z());
+                default -> null;
+            };
+            if (target == null) {
+                player.sendMessage(Component.text("視線範圍內沒有可選取的方塊。", NamedTextColor.YELLOW));
+                return;
+            }
+            botManager.setBuildOrigin(player.getUniqueId(), target);
+            BuildJob existing = botManager.getBuildJob(player.getUniqueId());
+            if (existing != null && existing.getPlacedCount() == 0
+                    && existing.relocateOrigin(target.getBlockX(), target.getBlockY(), target.getBlockZ())) {
+                botManager.saveAll();
+                player.sendMessage(Component.text(
+                        "已設定建築起點：(" + target.getBlockX() + ", " + target.getBlockY() + ", " + target.getBlockZ()
+                                + ")，並已將尚未開工的藍圖平移至新起點！",
+                        NamedTextColor.GREEN
+                ));
+            } else {
+                player.sendMessage(Component.text(
+                        "已設定預設建築起點：(" + target.getBlockX() + ", " + target.getBlockY() + ", " + target.getBlockZ() + ")。",
+                        NamedTextColor.AQUA
+                ));
+            }
+            return;
+        }
+        if (sub.equals("coop") || sub.equals("join")) {
+            BuildJob job = botManager.getBuildJob(player.getUniqueId());
+            if (job == null || job.isCompleted()) {
+                player.sendMessage(Component.text("目前沒有進行中的建築任務，請先建立藍圖。", NamedTextColor.YELLOW));
+                return;
+            }
+            int currentCount = botManager.getBotsByOwner(player.getUniqueId()).size();
+            if (currentCount < botManager.getConfig().getMaxBotsPerPlayer()
+                    || player.hasPermission(BotManager.ADMIN_PERMISSION)) {
+                BotInstance extra = botManager.summonBot(player, BotMode.SURVIVAL);
+                if (extra != null) {
+                    extra.setTask(new FillAction(botManager.getConfig(), botManager.getAdapter(), botManager, job));
+                }
+            }
+            int joined = botManager.joinBotsToBuild(player, job);
+            player.sendMessage(Component.text(
+                    "已召集協作施工！目前共有 " + job.getActiveWorkerCount() + " 隻隨從協作（本次加入 " + joined + " 隻）。",
+                    NamedTextColor.GREEN
+            ));
+            return;
+        }
+        player.sendMessage(Component.text("用法：/" + label + " build [origin [h...|<x> <y> <z>] | coop]", NamedTextColor.YELLOW));
+    }
+
     private void executeHouse(Player player, BotInstance bot, CommandParser.ParsedCommand parsed) {
-        Location origin = player.getLocation().getBlock().getLocation();
+        Location origin = botManager.resolveBuildOrigin(player);
         List<HouseBlueprint.PlannedBlock> plan = HouseBlueprint.generate(
                 origin,
                 parsed.style(),
@@ -809,7 +876,7 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
         if (action.equals("fetch")) {
             String target = (dcArgs.length >= 2) ? dcArgs[1] : null;
             player.sendMessage(Component.text("正在讀取 Discord 藍圖，請稍候...", NamedTextColor.AQUA));
-            Location origin = player.getLocation().getBlock().getLocation();
+            Location origin = botManager.resolveBuildOrigin(player);
             discordService.fetchBlueprintAsync(botManager.getConfig(), target).thenAccept(result ->
                     Bukkit.getScheduler().runTask(plugin, () -> {
                         if (!result.success()) {
@@ -938,6 +1005,8 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                     }
                 }
             }
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("build")) {
+            filterPrefix(completions, Arrays.asList("origin", "coop", "join"), args[1]);
         } else if (args.length == 2 && args[0].equalsIgnoreCase("house")) {
             filterPrefix(completions, Arrays.asList("cottage", "flat"), args[1]);
         } else if (args.length == 2 && args[0].equalsIgnoreCase("dc")) {

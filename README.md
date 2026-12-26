@@ -101,6 +101,13 @@ mvn -B package -Pmc26_4_1 -pl avillager-plugin -am -DskipTests
 
 ## 更新日誌 (Changelog)
 
+### v0.1.0（建築進度跨死亡保留、預設起點、死亡重生走回與多隨從協作建築）
+- **建築進度改為玩家名下持久化**：隨從在施工中死亡或被收回後，未完成的建築不會再消失，重新召喚後即可在「建築管理面板」或 `/avillager resume` 直接繼續施工。
+- **預先設定建築起點**：新增 `/avillager build origin [h...|<x> <y> <z>]` 與面板「設定建築起點（錨點）」按鈕，無隨從時也能先開啟 `/avillager build` 設定起點與讀取藍圖，之後再召喚隨從出來蓋；未開工藍圖可自動平移至新起點。
+- **死亡自動於玩家附近重生並走回續作**：`config.yml` 新增 `death.auto-respawn-near-player`（預設 `true`）、`death.respawn-delay-ticks`（預設 `40`）與 `death.walk-back-to-death-location`（預設 `true`），隨從死亡後預設重新召喚「原本那一隻」並自動步行返回死亡地點繼續原本的任務。
+- **多隨從協作建築**：`BuildJob` 支援方塊認領表避免多隻隨從搶放同一格，面板新增「呼叫協作隨從一同建築」按鈕與 `/avillager build coop` 指令；`config.yml` 的 `max-bots-per-player: 1` 明確限制普通玩家預設同時只能召喚 1 隻（管理員權限 `avillager.admin` 不受限制）。
+- 新增 `BuildJobTest` 單元測試驗證協作認領、亂序完成游標推進與未開工藍圖平移。
+
 ### v0.1.0（修復建築墊方塊爬升卡住問題）
 - 修復 `VillagerMover` 建築時無法墊方塊上去的問題：新增目標距離進度追蹤（避免在高牆下繞圈重置卡住計數）、加入村民淨空高度檢查與四向相鄰欄位回退、墊方塊時改為穩定站上頂部並暫停原版尋路避免被拉下柱子，以及避免提前拆掉腳下支撐柱。
 - 新增 `VillagerMoverTest` 單元測試驗證觸發門檻與候選步進方向。

@@ -9,6 +9,7 @@ appearance:
   # 隨從實體外觀：mannequin（真實玩家模型與皮膚，預設）、villager（原版村民）
   entity-type: mannequin
 
+# 普通玩家預設同時只能召喚 1 隻隨從（擁有 avillager.admin 權限的管理員不受限制）
 max-bots-per-player: 1
 inventory-size: 27
 # 隨從背包模式：
@@ -30,6 +31,14 @@ protection:
   drop-inventory-on-death: inherit
   # 除了原生掛鉤 WorldGuard / Residence 外，是否額外發送 Bukkit 破壞/放置事件以相容其他領地插件
   check-bukkit-events: true
+
+death:
+  # 隨從死亡後，預設是否自動在玩家附近重新召喚出「原本那一隻」
+  auto-respawn-near-player: true
+  # 自動重新召喚的延遲時間（tick，20 tick = 1 秒）
+  respawn-delay-ticks: 40
+  # 重新召喚後，是否自動步行前往死亡地點並繼續原本的任務
+  walk-back-to-death-location: true
 
 behavior:
   follow-distance: 3.5

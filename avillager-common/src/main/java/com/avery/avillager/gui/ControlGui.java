@@ -99,15 +99,18 @@ public class ControlGui implements InventoryHolder {
                 List.of("停止目前進行中的任務")
         ));
 
+        com.avery.avillager.core.BuildJob activeJob = (botManager != null)
+                ? botManager.getBuildJob(bot.getOwnerUuid())
+                : bot.getBuildJob();
         inventory.setItem(SLOT_BUILD_MANAGER, buildButton(
                 Material.CRAFTING_TABLE,
                 "建築管理面板",
                 NamedTextColor.GOLD,
                 List.of(
-                        bot.getBuildJob() == null
+                        activeJob == null
                                 ? "目前無進行中的建築"
-                                : "保留進度：" + bot.getBuildJob().getLabel() + "（" + bot.getBuildJob().formatProgress() + "）",
-                        "管理、暫停、繼續、查看缺料或讀取 DC 藍圖"
+                                : "保留進度：" + activeJob.getLabel() + "（" + activeJob.formatProgress() + "）",
+                        "管理、暫停、繼續、協作建築或讀取 DC 藍圖"
                 )
         ));
 

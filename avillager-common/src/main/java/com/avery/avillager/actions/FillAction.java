@@ -51,6 +51,7 @@ public class FillAction implements BotTask {
 
     private int cooldownTicks = 0;
     private int losBlockedTicks = 0;
+    private int currentClaimedIndex = -1;
     private boolean warnedUnloadedChunk = false;
     private boolean warnedPermission = false;
 
@@ -120,7 +121,10 @@ public class FillAction implements BotTask {
     @Override
     public void start(BotInstance bot) {
         bot.setBuildJob(job);
+        botManager.setBuildJob(bot.getOwnerUuid(), job);
+        job.addWorker(bot.getBotId());
         job.setPaused(false);
+        this.currentClaimedIndex = -1;
         this.cooldownTicks = 0;
         this.losBlockedTicks = 0;
         this.warnedUnloadedChunk = false;
@@ -163,7 +167,7 @@ public class FillAction implements BotTask {
                         NamedTextColor.GREEN
                 ));
                 job.markCompleted();
-                bot.setBuildJob(null);
+                botManager.clearBuildJob(bot.getOwnerUuid());
                 botManager.saveAll();
                 bot.setTask(null);
             }
@@ -204,7 +208,7 @@ public class FillAction implements BotTask {
                 if (losBlockedTicks >= 40) {
                     tempObstacles.restoreAll(villager, owner, cp, prot);
                     losBlockedTicks = 0;
-                    job.advanceIndex();
+                    resolveCurrentBlock(bot);
                 }
                 return;
             }
@@ -214,7 +218,7 @@ public class FillAction implements BotTask {
         if (material.isAir()) {
             if (!prot.canBreak(owner, block)) {
                 warnNoPermission(owner);
-                job.advanceIndex();
+                resolveCurrentBlock(bot);
                 return;
             }
             BlockData oldData = block.getBlockData();
@@ -224,7 +228,7 @@ public class FillAction implements BotTask {
             villager.swingMainHand();
             tempObstacles.restoreAll(villager, owner, cp, prot);
             job.incrementPlacedCount();
-            job.advanceIndex();
+            resolveCurrentBlock(bot);
             cooldownTicks = Math.max(1, config.getFillIntervalTicks());
             savePeriodically();
             return;
@@ -233,7 +237,7 @@ public class FillAction implements BotTask {
         // 先檢查擁有者是否有放置權限
         if (!prot.canPlace(owner, block, material)) {
             warnNoPermission(owner);
-            job.advanceIndex();
+            resolveCurrentBlock(bot);
             return;
         }
 
@@ -263,15 +267,55 @@ public class FillAction implements BotTask {
         tempObstacles.restoreAll(villager, owner, cp, prot);
 
         job.incrementPlacedCount();
-        job.advanceIndex();
+        resolveCurrentBlock(bot);
         cooldownTicks = Math.max(1, config.getFillIntervalTicks());
         savePeriodically();
     }
 
+    private void resolveCurrentBlock(BotInstance bot) {
+        if (currentClaimedIndex >= 0) {
+            job.markIndexResolved(currentClaimedIndex);
+            currentClaimedIndex = -1;
+        } else {
+            job.advanceIndex();
+        }
+    }
+
     private HouseBlueprint.PlannedBlock findNextTarget(World world, Player owner, BotInstance bot) {
         List<HouseBlueprint.PlannedBlock> plan = job.getPlan();
-        while (job.getIndex() < plan.size()) {
-            HouseBlueprint.PlannedBlock candidate = plan.get(job.getIndex());
+
+        // 若目前已有認領的方塊，先確認它是否仍然需要施工
+        if (currentClaimedIndex >= 0 && currentClaimedIndex < plan.size()) {
+            if (!job.isIndexResolved(currentClaimedIndex)) {
+                HouseBlueprint.PlannedBlock claimed = plan.get(currentClaimedIndex);
+                if (world.isChunkLoaded(claimed.x() >> 4, claimed.z() >> 4)) {
+                    Block block = world.getBlockAt(claimed.x(), claimed.y(), claimed.z());
+                    Material desired = claimed.material();
+                    if (desired.isAir() ? block.getType().isAir() : block.getType() == desired) {
+                        job.markIndexResolved(currentClaimedIndex);
+                        currentClaimedIndex = -1;
+                    } else {
+                        return claimed;
+                    }
+                } else {
+                    if (!warnedUnloadedChunk) {
+                        owner.sendMessage(Component.text("目標區塊未載入，已自動暫停" + job.getLabel() + "任務。", NamedTextColor.YELLOW));
+                        warnedUnloadedChunk = true;
+                    }
+                    job.setPaused(true);
+                    bot.setPaused(true);
+                    return null;
+                }
+            } else {
+                currentClaimedIndex = -1;
+            }
+        }
+
+        for (int i = job.getIndex(); i < plan.size(); i++) {
+            if (job.isIndexResolved(i) || job.isClaimedByOther(i, bot.getBotId())) {
+                continue;
+            }
+            HouseBlueprint.PlannedBlock candidate = plan.get(i);
             int chunkX = candidate.x() >> 4;
             int chunkZ = candidate.z() >> 4;
             if (!world.isChunkLoaded(chunkX, chunkZ)) {
@@ -290,10 +334,13 @@ public class FillAction implements BotTask {
             Material desired = candidate.material();
 
             if (desired.isAir() ? current.isAir() : current == desired) {
-                job.advanceIndex();
+                job.markIndexResolved(i);
                 continue;
             }
-            return candidate;
+            if (job.claimIndex(i, bot.getBotId())) {
+                currentClaimedIndex = i;
+                return candidate;
+            }
         }
         return null;
     }
@@ -313,6 +360,12 @@ public class FillAction implements BotTask {
 
     @Override
     public void stop(BotInstance bot) {
+        if (currentClaimedIndex >= 0) {
+            job.releaseClaim(currentClaimedIndex, bot.getBotId());
+            currentClaimedIndex = -1;
+        }
+        job.removeWorker(bot.getBotId());
+
         LivingEntity villager = bot.getEntity();
         Player owner = Bukkit.getPlayer(bot.getOwnerUuid());
         tempObstacles.restoreAll(villager, owner, botManager.getCoreProtect(), botManager.getProtection());
@@ -321,10 +374,10 @@ public class FillAction implements BotTask {
             BotNavigator.stop(villager);
             adapter.setMainHandItem(villager, null);
         }
-        if (!job.isCompleted()) {
+        if (!job.isCompleted() && job.getActiveWorkerCount() == 0) {
             job.setPaused(true);
         }
-        botManager.saveAll();
+        botManager.markDirty();
     }
 
     @Override

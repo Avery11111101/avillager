@@ -6,14 +6,20 @@ import org.bukkit.World;
 import org.bukkit.inventory.ItemStack;
 
 import java.util.ArrayList;
+import java.util.BitSet;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
- * 獨立於「目前任務（currentTask）」的建築施工工作紀錄。
- * 即使玩家暫時切換隨從去跟隨護衛或撿掉落物，建築進度仍會保留，可於建築管理面板隨時繼續。
+ * 獨立於「目前任務（currentTask）」與單一隨從實體的建築施工工作紀錄。
+ * - 保存於擁有者名下，即使隨從死亡、收回或伺服器重啟，進度仍會保留。
+ * - 支援多隻隨從同時協作：透過方塊認領表避免重複搶放同一格。
  */
 public class BuildJob {
 
@@ -22,6 +28,10 @@ public class BuildJob {
     private final UUID worldUuid;
     private final List<HouseBlueprint.PlannedBlock> plan;
     private final long createdAtMillis;
+
+    private final BitSet resolvedIndices = new BitSet();
+    private final Map<Integer, UUID> claimedByBot = new HashMap<>();
+    private final Set<UUID> activeWorkers = new HashSet<>();
 
     private int index;
     private int placedCount;
@@ -47,8 +57,15 @@ public class BuildJob {
     public long getCreatedAtMillis() { return createdAtMillis; }
 
     public int getIndex() { return index; }
-    public void setIndex(int index) { this.index = Math.max(0, Math.min(index, plan.size())); }
-    public void advanceIndex() { this.index = Math.min(this.index + 1, plan.size()); }
+    public void setIndex(int index) {
+        this.index = Math.max(0, Math.min(index, plan.size()));
+        if (this.index > 0) {
+            resolvedIndices.set(0, this.index);
+        }
+    }
+    public void advanceIndex() {
+        markIndexResolved(this.index);
+    }
 
     public int getPlacedCount() { return placedCount; }
     public void setPlacedCount(int placedCount) { this.placedCount = Math.max(0, placedCount); }
@@ -63,6 +80,130 @@ public class BuildJob {
         this.completed = true;
         this.paused = false;
         this.index = plan.size();
+        this.resolvedIndices.set(0, plan.size());
+        this.claimedByBot.clear();
+        this.activeWorkers.clear();
+    }
+
+    /**
+     * 協作建築：註冊或移除正在參與本建築的隨從。
+     */
+    public void addWorker(UUID botId) {
+        if (botId != null) {
+            activeWorkers.add(botId);
+        }
+    }
+
+    public void removeWorker(UUID botId) {
+        if (botId != null) {
+            activeWorkers.remove(botId);
+            releaseClaims(botId);
+        }
+    }
+
+    public int getActiveWorkerCount() {
+        return activeWorkers.size();
+    }
+
+    public Set<UUID> getActiveWorkers() {
+        return Collections.unmodifiableSet(new HashSet<>(activeWorkers));
+    }
+
+    public boolean isIndexResolved(int blockIndex) {
+        return blockIndex < 0 || blockIndex >= plan.size() || resolvedIndices.get(blockIndex);
+    }
+
+    public boolean isClaimedByOther(int blockIndex, UUID botId) {
+        UUID holder = claimedByBot.get(blockIndex);
+        return holder != null && !holder.equals(botId);
+    }
+
+    public boolean claimIndex(int blockIndex, UUID botId) {
+        if (botId == null || blockIndex < 0 || blockIndex >= plan.size() || isIndexResolved(blockIndex)) {
+            return false;
+        }
+        UUID existing = claimedByBot.get(blockIndex);
+        if (existing != null && !existing.equals(botId)) {
+            return false;
+        }
+        claimedByBot.put(blockIndex, botId);
+        return true;
+    }
+
+    public void releaseClaim(int blockIndex, UUID botId) {
+        if (botId == null) {
+            return;
+        }
+        UUID existing = claimedByBot.get(blockIndex);
+        if (botId.equals(existing)) {
+            claimedByBot.remove(blockIndex);
+        }
+    }
+
+    public void releaseClaims(UUID botId) {
+        if (botId == null) {
+            return;
+        }
+        claimedByBot.entrySet().removeIf(entry -> botId.equals(entry.getValue()));
+    }
+
+    /**
+     * 標記指定索引方塊已完成或跳過，並將游標 {@link #index} 連續推進到下一個未完成方塊。
+     */
+    public void markIndexResolved(int blockIndex) {
+        if (blockIndex >= 0 && blockIndex < plan.size()) {
+            resolvedIndices.set(blockIndex);
+            claimedByBot.remove(blockIndex);
+        }
+        while (index < plan.size() && resolvedIndices.get(index)) {
+            index++;
+        }
+    }
+
+    /**
+     * 在尚未施工前平移整個建築藍圖至新的起點位置。
+     */
+    public boolean relocateOrigin(int newOriginX, int newOriginY, int newOriginZ) {
+        if (placedCount > 0 || plan.isEmpty()) {
+            return false;
+        }
+        int minX = Integer.MAX_VALUE;
+        int minY = Integer.MAX_VALUE;
+        int minZ = Integer.MAX_VALUE;
+        for (HouseBlueprint.PlannedBlock b : plan) {
+            if (b.x() < minX) minX = b.x();
+            if (b.y() < minY) minY = b.y();
+            if (b.z() < minZ) minZ = b.z();
+        }
+        int dx = newOriginX - minX;
+        int dy = newOriginY - minY;
+        int dz = newOriginZ - minZ;
+        if (dx == 0 && dy == 0 && dz == 0) {
+            return true;
+        }
+        for (int i = 0; i < plan.size(); i++) {
+            HouseBlueprint.PlannedBlock b = plan.get(i);
+            plan.set(i, new HouseBlueprint.PlannedBlock(b.x() + dx, b.y() + dy, b.z() + dz, b.material()));
+        }
+        return true;
+    }
+
+    /**
+     * 計算藍圖目前參考起點（最小 X/Y/Z）。
+     */
+    public int[] getMinOrigin() {
+        if (plan.isEmpty()) {
+            return null;
+        }
+        int minX = Integer.MAX_VALUE;
+        int minY = Integer.MAX_VALUE;
+        int minZ = Integer.MAX_VALUE;
+        for (HouseBlueprint.PlannedBlock b : plan) {
+            if (b.x() < minX) minX = b.x();
+            if (b.y() < minY) minY = b.y();
+            if (b.z() < minZ) minZ = b.z();
+        }
+        return new int[]{minX, minY, minZ};
     }
 
     /**
@@ -71,6 +212,9 @@ public class BuildJob {
     public Map<Material, Integer> calculateMissingMaterials(World world, ItemStack[] inventory) {
         Map<Material, Integer> remainingNeeded = new LinkedHashMap<>();
         for (int i = index; i < plan.size(); i++) {
+            if (resolvedIndices.get(i)) {
+                continue;
+            }
             HouseBlueprint.PlannedBlock p = plan.get(i);
             Material mat = p.material();
             if (mat == null || mat.isAir()) {

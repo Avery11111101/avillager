@@ -53,6 +53,8 @@ public class BotManager {
     private final Map<UUID, UUID> selectedBotByOwner = new HashMap<>();
     private final Map<UUID, ItemStack[]> sharedInventoriesByOwner = new HashMap<>();
     private final Map<UUID, InventoryMode> inventoryModeByOwner = new HashMap<>();
+    private final Map<UUID, BuildJob> buildJobByOwner = new HashMap<>();
+    private final Map<UUID, Location> buildOriginByOwner = new HashMap<>();
     private int tickCounter = 0;
     private boolean dirty = false;
 
@@ -228,6 +230,108 @@ public class BotManager {
     }
 
     /**
+     * 取得擁有者名下持久保留的建築工作（即使隨從死亡或收回也不會遺失）。
+     */
+    public BuildJob getBuildJob(UUID ownerUuid) {
+        if (ownerUuid == null) {
+            return null;
+        }
+        BuildJob job = buildJobByOwner.get(ownerUuid);
+        if (job != null && job.isCompleted()) {
+            buildJobByOwner.remove(ownerUuid);
+            return null;
+        }
+        return job;
+    }
+
+    public void setBuildJob(UUID ownerUuid, BuildJob job) {
+        if (ownerUuid == null) {
+            return;
+        }
+        if (job == null || job.isCompleted()) {
+            buildJobByOwner.remove(ownerUuid);
+        } else {
+            buildJobByOwner.put(ownerUuid, job);
+        }
+        for (BotInstance b : getBotsByOwner(ownerUuid)) {
+            b.setBuildJob(job);
+        }
+        markDirty();
+    }
+
+    public void clearBuildJob(UUID ownerUuid) {
+        if (ownerUuid == null) {
+            return;
+        }
+        BuildJob existing = buildJobByOwner.remove(ownerUuid);
+        for (BotInstance b : getBotsByOwner(ownerUuid)) {
+            if (b.getCurrentTask() instanceof com.avery.avillager.actions.FillAction) {
+                b.setTask(null);
+            }
+            b.setBuildJob(null);
+        }
+        if (existing != null) {
+            existing.markCompleted();
+        }
+        saveAll();
+    }
+
+    public Location getBuildOrigin(UUID ownerUuid) {
+        if (ownerUuid == null) {
+            return null;
+        }
+        Location origin = buildOriginByOwner.get(ownerUuid);
+        return (origin == null) ? null : origin.clone();
+    }
+
+    public void setBuildOrigin(UUID ownerUuid, Location origin) {
+        if (ownerUuid == null) {
+            return;
+        }
+        if (origin == null) {
+            buildOriginByOwner.remove(ownerUuid);
+        } else {
+            buildOriginByOwner.put(ownerUuid, origin.getBlock().getLocation());
+        }
+        saveAll();
+    }
+
+    /**
+     * 決定新建藍圖時使用的起點：優先採用預先設定的建築起點，否則使用玩家目前腳下位置。
+     */
+    public Location resolveBuildOrigin(Player player) {
+        Location preset = getBuildOrigin(player.getUniqueId());
+        if (preset != null && preset.getWorld() != null) {
+            return preset;
+        }
+        return player.getLocation().getBlock().getLocation();
+    }
+
+    /**
+     * 讓玩家名下尚未參與此建築的隨從一併加入協作施工。
+     */
+    public int joinBotsToBuild(Player owner, BuildJob job) {
+        if (owner == null || job == null || job.isCompleted()) {
+            return 0;
+        }
+        int joined = 0;
+        for (BotInstance b : getBotsByOwner(owner.getUniqueId())) {
+            if (b.getCurrentTask() instanceof com.avery.avillager.actions.FillAction fill
+                    && fill.getJob() == job) {
+                if (b.isPaused()) {
+                    b.setPaused(false);
+                }
+                continue;
+            }
+            b.setTask(new com.avery.avillager.actions.FillAction(config, adapter, this, job));
+            joined++;
+        }
+        job.setPaused(false);
+        saveAll();
+        return joined;
+    }
+
+    /**
      * 依目前背包模式取得隨從實際操作的背包陣列：
      * - SHARED：同一玩家共用的虛擬背包池
      * - INDEPENDENT：該隨從獨立的虛擬背包
@@ -360,10 +464,71 @@ public class BotManager {
         }
 
         bot.setEntityUuid(spawned.getUniqueId());
+        BuildJob existingJob = getBuildJob(owner.getUniqueId());
+        if (existingJob != null) {
+            bot.setBuildJob(existingJob);
+        }
         registerBot(bot);
         selectedBotByOwner.put(owner.getUniqueId(), botId);
         saveAll();
         return bot;
+    }
+
+    /**
+     * 隨從死亡後於擁有者附近重新召喚出「原本那一隻」（保留編號、名稱、皮膚、模式與背包），
+     * 並依設定步行返回死亡地點繼續原本的任務。
+     */
+    public BotInstance respawnExistingBot(BotInstance oldBot, Player owner, Location deathLoc, BotTask previousTask) {
+        if (oldBot == null || owner == null || !owner.isOnline()) {
+            return null;
+        }
+
+        Location spawnLoc = owner.getLocation();
+        Class<? extends LivingEntity> entityClass = (config.getEntityType() == BotEntityType.VILLAGER)
+                ? Villager.class
+                : Mannequin.class;
+        LivingEntity spawned = spawnLoc.getWorld().spawn(spawnLoc, entityClass, e -> {
+            adapter.setupBotEntity(
+                    e,
+                    oldBot.getBotId(),
+                    oldBot.getOwnerUuid(),
+                    config.isInvulnerable(),
+                    oldBot.getMode(),
+                    botIdKey,
+                    ownerKey
+            );
+            e.customName(Component.text(oldBot.formatDisplayLabel(owner.getName()), NamedTextColor.GOLD));
+            e.setCustomNameVisible(true);
+        });
+        if (spawned instanceof Mannequin) {
+            adapter.applyPlayerSkin(plugin, spawned, owner, oldBot.getSkinName(), null);
+        }
+
+        oldBot.setEntityUuid(spawned.getUniqueId());
+        BuildJob ownerJob = getBuildJob(oldBot.getOwnerUuid());
+        if (ownerJob != null) {
+            oldBot.setBuildJob(ownerJob);
+        }
+        registerBot(oldBot);
+        selectedBotByOwner.putIfAbsent(oldBot.getOwnerUuid(), oldBot.getBotId());
+
+        if (previousTask != null) {
+            if (config.isWalkBackToDeathLocation() && deathLoc != null && deathLoc.getWorld() != null) {
+                oldBot.setTask(new com.avery.avillager.actions.ReturnAndResumeTask(this, deathLoc, previousTask));
+            } else {
+                oldBot.setTask(previousTask);
+            }
+        } else if (ownerJob != null && !ownerJob.isCompleted() && !ownerJob.isPaused()) {
+            BotTask resumeBuild = new com.avery.avillager.actions.FillAction(config, adapter, this, ownerJob);
+            if (config.isWalkBackToDeathLocation() && deathLoc != null && deathLoc.getWorld() != null) {
+                oldBot.setTask(new com.avery.avillager.actions.ReturnAndResumeTask(this, deathLoc, resumeBuild));
+            } else {
+                oldBot.setTask(resumeBuild);
+            }
+        }
+
+        saveAll();
+        return oldBot;
     }
 
     public boolean dismissBot(BotInstance bot) {
@@ -539,6 +704,8 @@ public class BotManager {
         allOwners.addAll(sharedInventoriesByOwner.keySet());
         allOwners.addAll(inventoryModeByOwner.keySet());
         allOwners.addAll(selectedBotByOwner.keySet());
+        allOwners.addAll(buildJobByOwner.keySet());
+        allOwners.addAll(buildOriginByOwner.keySet());
         for (UUID ownerUuid : allOwners) {
             String path = "players." + ownerUuid;
             if (inventoryModeByOwner.containsKey(ownerUuid)) {
@@ -549,6 +716,27 @@ public class BotManager {
             }
             if (sharedInventoriesByOwner.containsKey(ownerUuid)) {
                 yaml.set(path + ".shared-inventory", Arrays.asList(sharedInventoriesByOwner.get(ownerUuid)));
+            }
+            BuildJob ownerJob = getBuildJob(ownerUuid);
+            if (ownerJob != null && ownerJob.getWorldUuid() != null) {
+                String jobPath = path + ".build-job";
+                yaml.set(jobPath + ".label", ownerJob.getLabel());
+                yaml.set(jobPath + ".world", ownerJob.getWorldUuid().toString());
+                yaml.set(jobPath + ".index", ownerJob.getIndex());
+                yaml.set(jobPath + ".placed-count", ownerJob.getPlacedCount());
+                yaml.set(jobPath + ".paused", ownerJob.isPaused());
+                List<String> serializedPlan = new ArrayList<>(ownerJob.getPlan().size());
+                for (com.avery.avillager.actions.HouseBlueprint.PlannedBlock block : ownerJob.getPlan()) {
+                    serializedPlan.add(block.x() + "," + block.y() + "," + block.z() + "," + block.material().name());
+                }
+                yaml.set(jobPath + ".plan", serializedPlan);
+            }
+            Location origin = buildOriginByOwner.get(ownerUuid);
+            if (origin != null && origin.getWorld() != null) {
+                yaml.set(path + ".build-origin.world", origin.getWorld().getUID().toString());
+                yaml.set(path + ".build-origin.x", origin.getBlockX());
+                yaml.set(path + ".build-origin.y", origin.getBlockY());
+                yaml.set(path + ".build-origin.z", origin.getBlockZ());
             }
         }
         try {
@@ -566,6 +754,8 @@ public class BotManager {
         selectedBotByOwner.clear();
         sharedInventoriesByOwner.clear();
         inventoryModeByOwner.clear();
+        buildJobByOwner.clear();
+        buildOriginByOwner.clear();
         if (!dataFile.exists()) {
             return;
         }
@@ -608,6 +798,7 @@ public class BotManager {
                         BuildJob restored = deserializeBuildJob(jobSec);
                         if (restored != null) {
                             bot.setBuildJob(restored);
+                            buildJobByOwner.putIfAbsent(ownerUuid, restored);
                         }
                     }
                     registerBot(bot);
@@ -653,6 +844,31 @@ public class BotManager {
                             }
                         }
                         sharedInventoriesByOwner.put(ownerUuid, items);
+                    }
+                    ConfigurationSection ownerJobSec = playersSection.getConfigurationSection(key + ".build-job");
+                    if (ownerJobSec != null) {
+                        BuildJob restored = deserializeBuildJob(ownerJobSec);
+                        if (restored != null) {
+                            buildJobByOwner.put(ownerUuid, restored);
+                            for (BotInstance b : getBotsByOwner(ownerUuid)) {
+                                b.setBuildJob(restored);
+                            }
+                        }
+                    }
+                    ConfigurationSection originSec = playersSection.getConfigurationSection(key + ".build-origin");
+                    if (originSec != null) {
+                        String originWorldStr = originSec.getString("world");
+                        if (originWorldStr != null) {
+                            org.bukkit.World originWorld = Bukkit.getWorld(UUID.fromString(originWorldStr));
+                            if (originWorld != null) {
+                                buildOriginByOwner.put(ownerUuid, new Location(
+                                        originWorld,
+                                        originSec.getInt("x"),
+                                        originSec.getInt("y"),
+                                        originSec.getInt("z")
+                                ));
+                            }
+                        }
                     }
                 } catch (IllegalArgumentException ex) {
                     plugin.getLogger().warning("跳過無效的玩家背包紀錄：" + key);
