@@ -4,7 +4,7 @@
 
 ## 主要功能
 
-- **多版本架構**：單一整合版 JAR 與獨立版本適配層（`26.3`、`26.4`、`26.4.1`），啟動時自動偵測伺服器版本。
+- **多版本獨立打包**：為 `26.3`、`26.4`、`26.4.1` 各別產出獨立的 `.jar`（內建對應適配層與 `api-version`），請依伺服器版本下載安裝。
 - **權限與持久化背包**：每位玩家預設可召喚 `1` 隻隨從，內建 `27` 格虛擬背包（僅擁有者與管理員可開啟，重啟伺服器不遺失）。
 - **可受傷與護衛模式**：
   - 隨從可受到怪物與環境傷害，預設免疫擁有者誤傷，並關閉原版交易介面。
@@ -35,10 +35,16 @@
 環境需求：Java 25、Apache Maven 3.9+
 
 ```bash
+# 預設建置 Paper 26.3 專用 JAR
 mvn -B clean package
+
+# 依指定 MC 版本建置獨立 JAR（mc26_3 / mc26_4 / mc26_4_1）
+mvn -B package -Pmc26_3 -pl avillager-plugin -am -DskipTests
+mvn -B package -Pmc26_4 -pl avillager-plugin -am -DskipTests
+mvn -B package -Pmc26_4_1 -pl avillager-plugin -am -DskipTests
 ```
 
-產物位置：`avillager-plugin/target/`（包含多版本統合包與各版本 JAR 命名標記於 CI Release）。
+產物位置：`avillager-plugin/target/`（`avillager-<版本>-mc26.3.jar`、`avillager-<版本>-mc26.4.jar`、`avillager-<版本>-mc26.4.1.jar`）。
 
 ## 更新日誌 (Changelog)
 
@@ -48,3 +54,4 @@ mvn -B clean package
 - 實作可受傷防誤傷、死亡掉落繼承世界 `keepInventory`、跟隨護衛反擊機制。
 - 新增管理員創造模式隨從切換基礎。
 - 新增 `.github/workflows/release.yml` 自動預發佈、多版本標記與 Modrinth 同步流程。
+- 拆分各 Minecraft 版本獨立打包（`avillager-*-mc26.3.jar`、`avillager-*-mc26.4.jar`、`avillager-*-mc26.4.1.jar`），CI 與 Modrinth 改為逐版本分別發布。

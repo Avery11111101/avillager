@@ -1,16 +1,27 @@
 package com.avery.avillager;
 
 import com.avery.avillager.api.VersionAdapter;
-import com.avery.avillager.v26_3.AdapterV26_3;
-import com.avery.avillager.v26_4.AdapterV26_4;
-import com.avery.avillager.v26_4_1.AdapterV26_4_1;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.ServiceLoader;
+import java.util.stream.Collectors;
 
 /**
- * 依據伺服器 Minecraft 版本載入對應的 VersionAdapter（支援 26.3 / 26.4 / 26.4.1）。
+ * 透過 ServiceLoader 載入此 JAR 內建的 VersionAdapter（各 MC 版本獨立打包）。
  */
 public final class AdapterFactory {
 
+    private static final List<VersionAdapter> ADAPTERS = loadAdapters();
+
     private AdapterFactory() {
+    }
+
+    private static List<VersionAdapter> loadAdapters() {
+        List<VersionAdapter> list = new ArrayList<>();
+        ServiceLoader.load(VersionAdapter.class, AdapterFactory.class.getClassLoader())
+                .forEach(list::add);
+        return List.copyOf(list);
     }
 
     public static VersionAdapter resolve(String minecraftVersion) {
@@ -18,19 +29,21 @@ public final class AdapterFactory {
             return null;
         }
         String normalized = minecraftVersion.trim();
-        if (normalized.equals("26.4.1") || normalized.startsWith("26.4.1-")) {
-            return new AdapterV26_4_1();
-        }
-        if (normalized.equals("26.4") || normalized.startsWith("26.4-")) {
-            return new AdapterV26_4();
-        }
-        if (normalized.equals("26.3") || normalized.startsWith("26.3-")) {
-            return new AdapterV26_3();
+        for (VersionAdapter adapter : ADAPTERS) {
+            String target = adapter.getTargetVersion();
+            if (normalized.equals(target) || normalized.startsWith(target + "-")) {
+                return adapter;
+            }
         }
         return null;
     }
 
     public static String getSupportedVersionsText() {
-        return "26.3, 26.4, 26.4.1";
+        if (ADAPTERS.isEmpty()) {
+            return "(無內建適配層)";
+        }
+        return ADAPTERS.stream()
+                .map(VersionAdapter::getTargetVersion)
+                .collect(Collectors.joining(", "));
     }
 }

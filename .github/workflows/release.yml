@@ -65,30 +65,35 @@ jobs:
           java-version: '25'
           cache: 'maven'
 
-      - name: Build multi-version plugin JAR
-        if: steps.meta.outputs.should_release == 'true'
-        run: mvn -B clean package
-
-      - name: Collect release artifacts
+      - name: Run unit tests and build per-version JARs
         if: steps.meta.outputs.should_release == 'true'
         run: |
+          rm -rf dist
           mkdir -p dist
-          MAIN_JAR=$(find avillager-plugin/target -maxdepth 1 -type f -name 'avillager-*.jar' \
-            ! -name '*-sources.jar' \
-            ! -name '*-javadoc.jar' \
-            ! -name 'original-*.jar' | head -n 1)
-          if [[ -z "$MAIN_JAR" ]]; then
-            echo "找不到打包後的 avillager JAR。"
-            exit 1
-          fi
-          cp "$MAIN_JAR" "dist/"
+          mvn -B clean test
+          for PROFILE in mc26_3 mc26_4 mc26_4_1; do
+            MC_VER="${PROFILE#mc}"
+            MC_VER="${MC_VER//_/.}"
+            echo "=== 建置 Paper ${MC_VER} 專用 JAR（profile: ${PROFILE}） ==="
+            mvn -B package -P"${PROFILE}" -pl avillager-plugin -am -DskipTests
+            JAR_PATH=$(find avillager-plugin/target -maxdepth 1 -type f -name "avillager-*-mc${MC_VER}.jar" \
+              ! -name '*-sources.jar' \
+              ! -name '*-javadoc.jar' \
+              ! -name 'original-*.jar' | head -n 1)
+            if [[ -z "$JAR_PATH" ]]; then
+              echo "找不到 Paper ${MC_VER} 打包後的 JAR。"
+              exit 1
+            fi
+            cp "$JAR_PATH" "dist/"
+          done
+          echo "=== dist/ 產物清單 ==="
           ls -la dist/
 
-      - name: Upload build artifact
+      - name: Upload build artifacts
         if: steps.meta.outputs.should_release == 'true'
         uses: actions/upload-artifact@v6
         with:
-          name: avillager-mc26.3-26.4-26.4.1
+          name: avillager-mc-jars
           path: dist/*.jar
 
       - name: Generate release notes
@@ -101,8 +106,16 @@ jobs:
             RANGE="-n 20 HEAD"
           fi
           {
-            echo "## 支援版本"
-            echo "- **Paper**：\`26.3\`、\`26.4\`、\`26.4.1\`（單一多版本整合包，啟動時自動偵測載入對應適配層）"
+            echo "## 支援版本與檔案對應"
+            echo "每個 Minecraft / Paper 版本皆獨立打包，請下載對應伺服器版本的 `.jar`："
+            echo ""
+            echo "| Paper 版本 | 檔案名稱 |"
+            echo "| :--- | :--- |"
+            for MC_VER in 26.3 26.4 26.4.1; do
+              JAR_NAME=$(basename "$(find dist -maxdepth 1 -type f -name "avillager-*-mc${MC_VER}.jar" | head -n 1)")
+              echo "| \`${MC_VER}\` | \`${JAR_NAME}\` |"
+            done
+            echo ""
             echo "- **Java**：\`25\`"
             echo ""
             echo "## 包含的 Commit 與變更明細"
@@ -147,34 +160,37 @@ jobs:
           generate_release_notes: true
           files: dist/*.jar
 
-      - name: Publish to Modrinth
+      - name: Publish per-version JARs to Modrinth
         if: steps.meta.outputs.should_release == 'true' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))
         env:
           MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
           MODRINTH_PROJECT_ID: ${{ secrets.MODRINTH_PROJECT_ID }}
-          RELEASE_NAME: ${{ steps.meta.outputs.release_name }}
-          VERSION_NUMBER: ${{ steps.meta.outputs.tag_name }}
+          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
           IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
         run: |
           if [[ -z "$MODRINTH_TOKEN" || -z "$MODRINTH_PROJECT_ID" ]]; then
             echo "未設定 MODRINTH_TOKEN 或 MODRINTH_PROJECT_ID，略過 Modrinth 自動發布。"
             exit 0
           fi
-          JAR_FILE=$(find dist -maxdepth 1 -type f -name '*.jar' | head -n 1)
-          if [[ -z "$JAR_FILE" ]]; then
-            echo "找不到可供上傳的 JAR 檔案。"
-            exit 1
-          fi
-          PAYLOAD=$(python3 - <<'PY'
+          for MC_VER in 26.3 26.4 26.4.1; do
+            JAR_FILE=$(find dist -maxdepth 1 -type f -name "avillager-*-mc${MC_VER}.jar" | head -n 1)
+            if [[ -z "$JAR_FILE" ]]; then
+              echo "找不到 Paper ${MC_VER} 的 JAR 檔案。"
+              exit 1
+            fi
+            echo "=== 發布 Paper ${MC_VER} 版本至 Modrinth：${JAR_FILE} ==="
+            PAYLOAD=$(MC_VER="$MC_VER" python3 - <<'PY'
           import json, os, pathlib
           changelog = pathlib.Path("release_notes.md").read_text(encoding="utf-8") if pathlib.Path("release_notes.md").exists() else ""
           is_pre = os.environ.get("IS_PRERELEASE", "true").lower() == "true"
+          mc_ver = os.environ["MC_VER"]
+          tag_name = os.environ["TAG_NAME"]
           data = {
-              "name": os.environ["RELEASE_NAME"],
-              "version_number": os.environ["VERSION_NUMBER"],
+              "name": f"{tag_name} (MC {mc_ver})",
+              "version_number": f"{tag_name}-mc{mc_ver}",
               "changelog": changelog,
               "dependencies": [],
-              "game_versions": ["26.3", "26.4", "26.4.1"],
+              "game_versions": [mc_ver],
               "version_type": "beta" if is_pre else "release",
               "loaders": ["paper"],
               "featured": not is_pre,
@@ -183,17 +199,18 @@ jobs:
           }
           print(json.dumps(data))
           PY
-          )
-          RESPONSE=$(curl -sS -w "\n%{http_code}" -X POST "https://api.modrinth.com/v2/version" \
-            -H "Authorization: ${MODRINTH_TOKEN}" \
-            -H "User-Agent: ${GITHUB_REPOSITORY}" \
-            -F "data=${PAYLOAD}" \
-            -F "file=@${JAR_FILE}")
-          HTTP_CODE=$(echo "$RESPONSE" | tail -n1)
-          BODY=$(echo "$RESPONSE" | sed '$d')
-          echo "Modrinth API 回應狀態碼：${HTTP_CODE}"
-          if [[ "$HTTP_CODE" -lt 200 || "$HTTP_CODE" -ge 300 ]]; then
-            echo "Modrinth 發布失敗：${BODY}"
-            exit 1
-          fi
-          echo "已成功發布至 Modrinth！"
+            )
+            RESPONSE=$(curl -sS -w "\n%{http_code}" -X POST "https://api.modrinth.com/v2/version" \
+              -H "Authorization: ${MODRINTH_TOKEN}" \
+              -H "User-Agent: ${GITHUB_REPOSITORY}" \
+              -F "data=${PAYLOAD}" \
+              -F "file=@${JAR_FILE}")
+            HTTP_CODE=$(echo "$RESPONSE" | tail -n1)
+            BODY=$(echo "$RESPONSE" | sed '$d')
+            echo "Modrinth (${MC_VER}) API 回應狀態碼：${HTTP_CODE}"
+            if [[ "$HTTP_CODE" -lt 200 || "$HTTP_CODE" -ge 300 ]]; then
+              echo "Modrinth (${MC_VER}) 發布失敗：${BODY}"
+              exit 1
+            fi
+          done
+          echo "已成功發布 26.3 / 26.4 / 26.4.1 三個版本至 Modrinth！"

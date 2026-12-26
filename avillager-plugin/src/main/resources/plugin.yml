@@ -1,8 +1,8 @@
 name: avillager
 version: '${project.version}'
 main: com.avery.avillager.AvillagerPlugin
-api-version: '26.3'
-description: 聰明的村名 - 支援 Paper 26.3 / 26.4 / 26.4.1 的 AI 村民隨從插件
+api-version: '${mc.api.version}'
+description: 聰明的村名 - 支援 Paper ${mc.version} 的 AI 村民隨從插件
 author: Avery
 
 commands:

@@ -25,30 +25,66 @@
             <version>${project.version}</version>
         </dependency>
         <dependency>
-            <groupId>com.avery.avillager</groupId>
-            <artifactId>avillager-v26_3</artifactId>
-            <version>${project.version}</version>
-        </dependency>
-        <dependency>
-            <groupId>com.avery.avillager</groupId>
-            <artifactId>avillager-v26_4</artifactId>
-            <version>${project.version}</version>
-        </dependency>
-        <dependency>
-            <groupId>com.avery.avillager</groupId>
-            <artifactId>avillager-v26_4_1</artifactId>
-            <version>${project.version}</version>
-        </dependency>
-        <dependency>
             <groupId>io.papermc.paper</groupId>
             <artifactId>paper-api</artifactId>
-            <version>${paper.api.version.common}</version>
+            <version>${mc.paper.api.version}</version>
             <scope>provided</scope>
         </dependency>
     </dependencies>
 
+    <profiles>
+        <profile>
+            <id>mc26_3</id>
+            <activation>
+                <activeByDefault>true</activeByDefault>
+            </activation>
+            <properties>
+                <mc.version>26.3</mc.version>
+                <mc.api.version>26.3</mc.api.version>
+                <mc.paper.api.version>${paper.api.version.26_3}</mc.paper.api.version>
+            </properties>
+            <dependencies>
+                <dependency>
+                    <groupId>com.avery.avillager</groupId>
+                    <artifactId>avillager-v26_3</artifactId>
+                    <version>${project.version}</version>
+                </dependency>
+            </dependencies>
+        </profile>
+        <profile>
+            <id>mc26_4</id>
+            <properties>
+                <mc.version>26.4</mc.version>
+                <mc.api.version>26.4</mc.api.version>
+                <mc.paper.api.version>${paper.api.version.26_4}</mc.paper.api.version>
+            </properties>
+            <dependencies>
+                <dependency>
+                    <groupId>com.avery.avillager</groupId>
+                    <artifactId>avillager-v26_4</artifactId>
+                    <version>${project.version}</version>
+                </dependency>
+            </dependencies>
+        </profile>
+        <profile>
+            <id>mc26_4_1</id>
+            <properties>
+                <mc.version>26.4.1</mc.version>
+                <mc.api.version>26.4.1</mc.api.version>
+                <mc.paper.api.version>${paper.api.version.26_4_1}</mc.paper.api.version>
+            </properties>
+            <dependencies>
+                <dependency>
+                    <groupId>com.avery.avillager</groupId>
+                    <artifactId>avillager-v26_4_1</artifactId>
+                    <version>${project.version}</version>
+                </dependency>
+            </dependencies>
+        </profile>
+    </profiles>
+
     <build>
-        <finalName>avillager-${project.version}-mc26.3-26.4.1</finalName>
+        <finalName>avillager-${project.version}-mc${mc.version}</finalName>
         <resources>
             <resource>
                 <directory>src/main/resources</directory>
@@ -67,6 +103,9 @@
                         </goals>
                         <configuration>
                             <createDependencyReducedPom>false</createDependencyReducedPom>
+                            <transformers>
+                                <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
+                            </transformers>
                         </configuration>
                     </execution>
                 </executions>
