@@ -149,4 +149,55 @@ class BuildJobTest {
         assertFalse(restored.isIndexResolved(3));
         assertTrue(restored.isIndexResolved(4));
     }
+
+    @Test
+    void deferBlockRetriesBeforeSkippingAndUnresolveReopensHole() {
+        BuildJob job = createSampleJob();
+        UUID bot = UUID.randomUUID();
+        assertTrue(job.claimIndex(0, bot));
+
+        // 前 2 次視線遮擋僅延後重試，不應標記完成或略過
+        assertTrue(job.deferBlock(0, bot, 500L, 2));
+        assertFalse(job.isIndexResolved(0));
+        assertFalse(job.isSkipped(0));
+        assertTrue(job.isDeferredNow(0));
+
+        assertTrue(job.deferBlock(0, bot, 500L, 2));
+        assertFalse(job.isIndexResolved(0));
+
+        // 第 3 次超過重試上限，才標記為略過
+        assertFalse(job.deferBlock(0, bot, 500L, 2));
+        assertTrue(job.isSkipped(0));
+        assertEquals(1, job.getSkippedCount());
+
+        // 模擬最終完整性檢查重新開啟洞口
+        job.markIndexResolved(1);
+        job.markIndexResolved(2);
+        assertTrue(job.isCompleted());
+        job.unresolveIndex(1);
+        assertFalse(job.isCompleted());
+        assertEquals(1, job.getIndex());
+    }
+
+    @Test
+    void tryMarkCompletedOncePreventsDuplicateBroadcast() {
+        BuildJob job = createSampleJob();
+        job.markIndexResolved(0);
+        job.markIndexResolved(1);
+        job.markIndexResolved(2);
+
+        assertTrue(job.tryMarkCompletedOnce());
+        assertFalse(job.tryMarkCompletedOnce());
+        assertTrue(job.isCompleted());
+    }
+
+    @Test
+    void fixedOriginFollowsRelocateOrigin() {
+        BuildJob job = createSampleJob();
+        assertTrue(job.hasOrigin());
+        assertEquals("(10, 64, 20)", job.formatOrigin());
+
+        assertTrue(job.relocateOrigin(50, 70, 80));
+        assertEquals("(50, 70, 80)", job.formatOrigin());
+    }
 }
