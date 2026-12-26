@@ -5,7 +5,9 @@ import com.avery.avillager.api.VersionAdapter;
 import com.avery.avillager.command.AvillagerCommand;
 import com.avery.avillager.core.BotManager;
 import com.avery.avillager.core.PluginConfig;
+import com.avery.avillager.core.YamlAutoUpdater;
 import com.avery.avillager.gui.GuiListener;
+import com.avery.avillager.i18n.LanguageManager;
 import com.avery.avillager.listener.BotProtectionListener;
 import com.avery.avillager.updater.GitHubUpdater;
 import com.avery.avillager.updater.UpdateNotifyListener;
@@ -14,6 +16,8 @@ import org.bukkit.Bukkit;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.plugin.java.JavaPlugin;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Path;
 
 /**
@@ -22,25 +26,49 @@ import java.nio.file.Path;
 public final class AvillagerPlugin extends JavaPlugin {
 
     private PluginConfig pluginConfig;
+    private LanguageManager languageManager;
     private BotManager botManager;
     private GitHubUpdater updater;
 
     @Override
     public void onEnable() {
-        saveDefaultConfig();
+        YamlAutoUpdater.FileUpdateResult configUpdateResult = syncConfigFile();
+        reloadConfig();
+
+        this.pluginConfig = new PluginConfig();
+        this.pluginConfig.reload(getConfig());
+
+        this.languageManager = new LanguageManager(
+                getDataFolder().toPath(),
+                getClass().getClassLoader(),
+                getLogger()
+        );
+        this.languageManager.reload(this.pluginConfig.getLanguage());
+
+        if (configUpdateResult.updated() && !configUpdateResult.addedKeys().isEmpty()) {
+            getLogger().info(languageManager.get(
+                    "plugin.config-updated",
+                    "count", String.valueOf(configUpdateResult.addedKeys().size()),
+                    "keys", String.join(", ", configUpdateResult.addedKeys())
+            ));
+        }
 
         String mcVersion = Bukkit.getMinecraftVersion();
         VersionAdapter adapter = AdapterFactory.resolve(mcVersion);
         if (adapter == null) {
-            getLogger().severe("不支援的伺服器版本：" + mcVersion
-                    + "！本插件目前僅支援：" + AdapterFactory.getSupportedVersionsText());
+            getLogger().severe(languageManager.get(
+                    "plugin.unsupported-version",
+                    "version", mcVersion,
+                    "supported", AdapterFactory.getSupportedVersionsText()
+            ));
             Bukkit.getPluginManager().disablePlugin(this);
             return;
         }
-        getLogger().info("偵測到 Minecraft 版本 " + mcVersion + "，已載入適配層：" + adapter.getTargetVersion());
-
-        this.pluginConfig = new PluginConfig();
-        this.pluginConfig.reload(getConfig());
+        getLogger().info(languageManager.get(
+                "plugin.adapter-loaded",
+                "version", mcVersion,
+                "adapter", adapter.getTargetVersion()
+        ));
 
         this.botManager = new BotManager(this, pluginConfig, adapter);
         this.botManager.loadAll();
@@ -49,7 +77,7 @@ public final class AvillagerPlugin extends JavaPlugin {
         Path currentJar = resolveCurrentJarPath();
         UpdateStateStore updateStateStore = new UpdateStateStore(getDataFolder().toPath());
         if (updateStateStore.cleanupPendingOldJar(currentJar)) {
-            getLogger().info("已自動清除前次更新遺留的舊版本插件檔案。");
+            getLogger().info(languageManager.get("plugin.updater-cleanup"));
         }
         this.updater = new GitHubUpdater(
                 updateStateStore,
@@ -63,12 +91,12 @@ public final class AvillagerPlugin extends JavaPlugin {
         // 註冊監聽器
         Bukkit.getPluginManager().registerEvents(new BotProtectionListener(botManager), this);
         Bukkit.getPluginManager().registerEvents(new GuiListener(botManager, discordService), this);
-        Bukkit.getPluginManager().registerEvents(new UpdateNotifyListener(updater, pluginConfig), this);
+        Bukkit.getPluginManager().registerEvents(new UpdateNotifyListener(updater, pluginConfig, languageManager), this);
 
         // 註冊主指令 /avillager（別名 /abot）
         PluginCommand command = getCommand("avillager");
         if (command != null) {
-            AvillagerCommand executor = new AvillagerCommand(this, botManager, discordService, updater);
+            AvillagerCommand executor = new AvillagerCommand(this, botManager, discordService, updater, languageManager);
             command.setExecutor(executor);
             command.setTabCompleter(executor);
         }
@@ -82,16 +110,23 @@ public final class AvillagerPlugin extends JavaPlugin {
                 if (!result.success()) {
                     getLogger().warning("[更新檢查] " + result.errorMessage());
                 } else if (result.updateAvailable()) {
-                    getLogger().info("[更新檢查] 發現新版本（" + result.latest().channelLabel() + "）："
-                            + result.latest().tagName() + "（MC " + result.mcVersion() + "），輸入 /avillager update install 即可更新。");
+                    getLogger().info(languageManager.get(
+                            "updater.console-found",
+                            "channel", result.latest().channelLabel(),
+                            "tag", result.latest().tagName(),
+                            "mc_version", result.mcVersion()
+                    ));
                 } else {
-                    getLogger().info("[更新檢查] 目前已是 " + result.channel().getDisplayName()
-                            + " 最新版本（" + result.latest().tagName() + "）。");
+                    getLogger().info(languageManager.get(
+                            "updater.console-latest",
+                            "channel", result.channel().getDisplayName(),
+                            "tag", result.latest().tagName()
+                    ));
                 }
             });
         }
 
-        getLogger().info("avillager（聰明的村名）已成功啟用！");
+        getLogger().info(languageManager.get("plugin.enabled"));
     }
 
     @Override
@@ -99,7 +134,25 @@ public final class AvillagerPlugin extends JavaPlugin {
         if (botManager != null) {
             botManager.saveAll();
         }
-        getLogger().info("avillager（聰明的村名）已停用並完成資料存檔。");
+        String disabledMessage = (languageManager != null)
+                ? languageManager.get("plugin.disabled")
+                : "avillager（聰明的村名）已停用並完成資料存檔。";
+        getLogger().info(disabledMessage);
+    }
+
+    private YamlAutoUpdater.FileUpdateResult syncConfigFile() {
+        Path configPath = getDataFolder().toPath().resolve("config.yml");
+        try (InputStream defaultIn = getResource("config.yml")) {
+            return YamlAutoUpdater.updateFile(configPath, defaultIn);
+        } catch (IOException ex) {
+            getLogger().warning("自動更新 config.yml 失敗：" + ex.getMessage());
+            saveDefaultConfig();
+            return new YamlAutoUpdater.FileUpdateResult(false, false, java.util.List.of());
+        }
+    }
+
+    public LanguageManager getLanguageManager() {
+        return languageManager;
     }
 
     private Path resolveCurrentJarPath() {

@@ -16,9 +16,11 @@ import com.avery.avillager.core.BlockRegion;
 import com.avery.avillager.core.BotInstance;
 import com.avery.avillager.core.BotManager;
 import com.avery.avillager.core.BuildJob;
+import com.avery.avillager.core.YamlAutoUpdater;
 import com.avery.avillager.gui.BotInventoryGui;
 import com.avery.avillager.gui.BuildManagerGui;
 import com.avery.avillager.gui.ControlGui;
+import com.avery.avillager.i18n.LanguageManager;
 import com.avery.avillager.updater.GitHubUpdater;
 import com.avery.avillager.updater.UpdateChannel;
 import com.avery.avillager.updater.UpdateInfo;
@@ -38,10 +40,14 @@ import org.bukkit.plugin.java.JavaPlugin;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * /avillager（別名 /abot）指令入口與 Tab 補全。
@@ -58,17 +64,24 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
     private final BotManager botManager;
     private final DiscordBlueprintService discordService;
     private final @Nullable GitHubUpdater updater;
+    private final @Nullable LanguageManager languageManager;
 
     public AvillagerCommand(JavaPlugin plugin, BotManager botManager, DiscordBlueprintService discordService) {
-        this(plugin, botManager, discordService, null);
+        this(plugin, botManager, discordService, null, null);
     }
 
     public AvillagerCommand(JavaPlugin plugin, BotManager botManager, DiscordBlueprintService discordService,
                             @Nullable GitHubUpdater updater) {
+        this(plugin, botManager, discordService, updater, null);
+    }
+
+    public AvillagerCommand(JavaPlugin plugin, BotManager botManager, DiscordBlueprintService discordService,
+                            @Nullable GitHubUpdater updater, @Nullable LanguageManager languageManager) {
         this.plugin = plugin;
         this.botManager = botManager;
         this.discordService = discordService;
         this.updater = updater;
+        this.languageManager = languageManager;
     }
 
     @Override
@@ -86,27 +99,58 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
         }
         if (sub.equals("reload")) {
             if (!sender.hasPermission(BotManager.ADMIN_PERMISSION)) {
-                sender.sendMessage(Component.text("權限不足。", NamedTextColor.RED));
+                sender.sendMessage(msg("common.no-permission", NamedTextColor.RED, "權限不足。"));
                 return true;
             }
+            YamlAutoUpdater.FileUpdateResult configUpdate = syncConfigDefaults();
             plugin.reloadConfig();
             botManager.getConfig().reload(plugin.getConfig());
             botManager.reloadProtectionSettings();
             var cfg = botManager.getConfig();
-            sender.sendMessage(Component.text(
-                    "已重新載入 avillager 設定檔（上限：" + cfg.getMaxBotsPerPlayer()
+            if (languageManager != null) {
+                languageManager.reload(cfg.getLanguage());
+            }
+            String activeLang = (languageManager != null) ? languageManager.getActiveLanguage() : cfg.getLanguage();
+            sender.sendMessage(msg(
+                    "command.reload-success", NamedTextColor.GREEN,
+                    "已重新載入 avillager 設定檔與語言檔（語言：" + activeLang
+                            + "｜上限：" + cfg.getMaxBotsPerPlayer()
                             + "｜背包：" + cfg.getInventorySize() + " 格 / " + cfg.getDefaultInventoryMode().getDisplayName()
                             + "｜更新通道：" + cfg.getUpdaterChannel().getDisplayName() + "）。",
-                    NamedTextColor.GREEN
+                    "language", activeLang,
+                    "max_bots", String.valueOf(cfg.getMaxBotsPerPlayer()),
+                    "inv_size", String.valueOf(cfg.getInventorySize()),
+                    "inv_mode", cfg.getDefaultInventoryMode().getDisplayName(),
+                    "channel", cfg.getUpdaterChannel().getDisplayName()
             ));
+            if (configUpdate.updated() && !configUpdate.addedKeys().isEmpty()) {
+                sender.sendMessage(msg(
+                        "command.reload-config-merged", NamedTextColor.AQUA,
+                        "已自動補齊 config.yml 新增欄位（原有設定已保留）：" + String.join(", ", configUpdate.addedKeys()),
+                        "keys", String.join(", ", configUpdate.addedKeys())
+                ));
+            }
+            if (languageManager != null) {
+                for (Map.Entry<String, List<String>> entry : languageManager.getLastAddedKeysByFile().entrySet()) {
+                    sender.sendMessage(msg(
+                            "command.reload-lang-merged", NamedTextColor.AQUA,
+                            "已自動補齊語言檔 " + entry.getKey() + " 的 " + entry.getValue().size() + " 個新鍵值（原有翻譯已保留）。",
+                            "file", entry.getKey(),
+                            "count", String.valueOf(entry.getValue().size())
+                    ));
+                }
+            }
             if (cfg.isDiscordEnabled() && (cfg.getDiscordBotToken().isBlank() || cfg.getDiscordChannelId().isBlank())) {
-                sender.sendMessage(Component.text("提醒：discord.enabled 為 true，但尚未填寫 bot-token 或 channel-id。", NamedTextColor.YELLOW));
+                sender.sendMessage(msg(
+                        "command.reload-discord-warning", NamedTextColor.YELLOW,
+                        "提醒：discord.enabled 為 true，但尚未填寫 bot-token 或 channel-id。"
+                ));
             }
             return true;
         }
 
         if (!(sender instanceof Player player)) {
-            sender.sendMessage(Component.text("此指令僅限玩家使用。", NamedTextColor.RED));
+            sender.sendMessage(msg("common.player-only", NamedTextColor.RED, "此指令僅限玩家使用。"));
             return true;
         }
 
@@ -116,7 +160,11 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
         if (args.length >= 2 && args[args.length - 1].startsWith("@")) {
             explicitTarget = botManager.resolveBotTarget(player.getUniqueId(), args[args.length - 1]);
             if (explicitTarget == null) {
-                player.sendMessage(Component.text("找不到指定的隨從：" + args[args.length - 1], NamedTextColor.RED));
+                player.sendMessage(msg(
+                        "common.bot-not-found", NamedTextColor.RED,
+                        "找不到指定的隨從：" + args[args.length - 1],
+                        "target", args[args.length - 1]
+                ));
                 return true;
             }
             effectiveArgs = Arrays.copyOf(args, args.length - 1);
@@ -528,58 +576,92 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
         }
         BotInstance bot = botManager.getPrimaryBot(player.getUniqueId());
         if (bot == null) {
-            player.sendMessage(Component.text("你尚未召喚任何聰明的村名，請先輸入 /" + label + " summon。", NamedTextColor.YELLOW));
+            player.sendMessage(msg(
+                    "common.no-bot", NamedTextColor.YELLOW,
+                    "你尚未召喚任何聰明的村名，請先輸入 /" + label + " summon。",
+                    "label", label
+            ));
         }
         return bot;
     }
 
+    private Component msg(String key, NamedTextColor color, String fallback, String... kvPairs) {
+        if (languageManager != null) {
+            return languageManager.component(key, color, kvPairs);
+        }
+        return Component.text(fallback, color);
+    }
+
+    private YamlAutoUpdater.FileUpdateResult syncConfigDefaults() {
+        Path configPath = plugin.getDataFolder().toPath().resolve("config.yml");
+        try (InputStream defaultIn = plugin.getResource("config.yml")) {
+            return YamlAutoUpdater.updateFile(configPath, defaultIn);
+        } catch (IOException ex) {
+            plugin.getLogger().warning("自動更新 config.yml 失敗：" + ex.getMessage());
+            return new YamlAutoUpdater.FileUpdateResult(false, false, List.of());
+        }
+    }
+
     private void handleUpdateCommand(CommandSender sender, String label, String[] upArgs) {
         if (!sender.hasPermission(BotManager.ADMIN_PERMISSION)) {
-            sender.sendMessage(Component.text("權限不足，僅限管理員檢查或安裝更新。", NamedTextColor.RED));
+            sender.sendMessage(msg("command.update-no-permission", NamedTextColor.RED, "權限不足，僅限管理員檢查或安裝更新。"));
             return;
         }
         if (updater == null) {
-            sender.sendMessage(Component.text("更新模組尚未初始化。", NamedTextColor.RED));
+            sender.sendMessage(msg("command.update-not-initialized", NamedTextColor.RED, "更新模組尚未初始化。"));
             return;
         }
         var cfg = botManager.getConfig();
         if (!cfg.isUpdaterEnabled()) {
-            sender.sendMessage(Component.text("config.yml 中 updater.enabled 為 false，請先啟用並執行 /" + label + " reload。", NamedTextColor.YELLOW));
+            sender.sendMessage(msg(
+                    "command.update-disabled", NamedTextColor.YELLOW,
+                    "config.yml 中 updater.enabled 為 false，請先啟用並執行 /" + label + " reload。",
+                    "label", label
+            ));
             return;
         }
 
         String action = (upArgs.length == 0) ? "check" : upArgs[0].toLowerCase(Locale.ROOT);
         if (action.equals("channel")) {
             if (upArgs.length < 2) {
-                sender.sendMessage(Component.text(
+                sender.sendMessage(msg(
+                        "command.update-channel-current", NamedTextColor.AQUA,
                         "目前更新通道：" + cfg.getUpdaterChannel().getDisplayName()
                                 + "（用法：/" + label + " update channel <release|prerelease|all>）",
-                        NamedTextColor.AQUA
+                        "channel", cfg.getUpdaterChannel().getDisplayName(),
+                        "label", label
                 ));
                 return;
             }
             UpdateChannel newChannel = UpdateChannel.parseStrict(upArgs[1]);
             if (newChannel == null) {
-                sender.sendMessage(Component.text("無效的更新通道，請選擇：release、prerelease 或 all。", NamedTextColor.RED));
+                sender.sendMessage(msg("command.update-channel-invalid", NamedTextColor.RED, "無效的更新通道，請選擇：release、prerelease 或 all。"));
                 return;
             }
             plugin.getConfig().set("updater.channel", newChannel.getKey());
             plugin.saveConfig();
             cfg.reload(plugin.getConfig());
-            sender.sendMessage(Component.text("已切換並儲存預設更新通道為：" + newChannel.getDisplayName() + "（" + newChannel.getKey() + "）。", NamedTextColor.GREEN));
+            sender.sendMessage(msg(
+                    "command.update-channel-changed", NamedTextColor.GREEN,
+                    "已切換並儲存預設更新通道為：" + newChannel.getDisplayName() + "（" + newChannel.getKey() + "）。",
+                    "channel", newChannel.getDisplayName(),
+                    "key", newChannel.getKey()
+            ));
             return;
         }
 
         UpdateChannel targetChannel = (upArgs.length >= 2) ? UpdateChannel.parseStrict(upArgs[1]) : cfg.getUpdaterChannel();
         if (targetChannel == null) {
-            sender.sendMessage(Component.text("無效的更新通道，請選擇：release、prerelease 或 all。", NamedTextColor.RED));
+            sender.sendMessage(msg("command.update-channel-invalid", NamedTextColor.RED, "無效的更新通道，請選擇：release、prerelease 或 all。"));
             return;
         }
 
         if (action.equals("check")) {
-            sender.sendMessage(Component.text(
+            sender.sendMessage(msg(
+                    "command.update-checking", NamedTextColor.AQUA,
                     "正在從 GitHub 檢查 MC " + updater.getMcVersion() + " 的" + targetChannel.getDisplayName() + "...",
-                    NamedTextColor.AQUA
+                    "mc_version", updater.getMcVersion(),
+                    "channel", targetChannel.getDisplayName()
             ));
             updater.checkForUpdateAsync(cfg, targetChannel).thenAccept(res ->
                     Bukkit.getScheduler().runTask(plugin, () -> {
@@ -588,14 +670,24 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                             return;
                         }
                         UpdateInfo latest = res.latest();
-                        sender.sendMessage(Component.text(
+                        sender.sendMessage(msg(
+                                "command.update-header", NamedTextColor.GOLD,
                                 "=== GitHub 更新檢查（MC " + res.mcVersion() + "｜" + targetChannel.getDisplayName() + "）===",
-                                NamedTextColor.GOLD
+                                "mc_version", res.mcVersion(),
+                                "channel", targetChannel.getDisplayName()
                         ));
-                        sender.sendMessage(Component.text("目前版本：" + res.currentVersionLabel(), NamedTextColor.GRAY));
-                        sender.sendMessage(Component.text(
+                        sender.sendMessage(msg(
+                                "command.update-current-version", NamedTextColor.GRAY,
+                                "目前版本：" + res.currentVersionLabel(),
+                                "version", res.currentVersionLabel()
+                        ));
+                        sender.sendMessage(msg(
+                                "command.update-latest-version",
+                                res.updateAvailable() ? NamedTextColor.GREEN : NamedTextColor.AQUA,
                                 "最新版本：" + latest.tagName() + " [" + latest.channelLabel() + "]（" + latest.assetName() + "）",
-                                res.updateAvailable() ? NamedTextColor.GREEN : NamedTextColor.AQUA
+                                "tag", latest.tagName(),
+                                "channel", latest.channelLabel(),
+                                "asset", latest.assetName()
                         ));
                         if (res.updateAvailable()) {
                             sender.sendMessage(Component.text(
