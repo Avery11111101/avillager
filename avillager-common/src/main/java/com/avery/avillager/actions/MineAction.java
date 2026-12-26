@@ -103,7 +103,7 @@ public class MineAction implements BotTask {
         CoreProtectBridge cp = botManager.getCoreProtect();
         RegionProtectionBridge prot = botManager.getProtection();
 
-        Block targetBlock = findNextTargetBlock(world, owner);
+        Block targetBlock = findNextTargetBlock(bot, world, owner);
         if (targetBlock == null) {
             if (index >= queue.size()) {
                 mover.cleanupAll(bot, owner, botManager, cp, prot);
@@ -161,7 +161,7 @@ public class MineAction implements BotTask {
         }
     }
 
-    private Block findNextTargetBlock(World world, Player owner) {
+    private Block findNextTargetBlock(BotInstance bot, World world, Player owner) {
         while (index < queue.size()) {
             BlockCoord coord = queue.get(index);
             int chunkX = coord.x() >> 4;
@@ -171,6 +171,7 @@ public class MineAction implements BotTask {
                     owner.sendMessage(Component.text("目標區塊未載入，挖掘任務暫停等待中。", NamedTextColor.YELLOW));
                     warnedUnloadedChunk = true;
                 }
+                bot.setPaused(true);
                 return null;
             }
             warnedUnloadedChunk = false;
@@ -281,27 +282,44 @@ public class MineAction implements BotTask {
             }
         }
 
-        if (currentToolSlot >= 0) {
+        if (currentToolSlot >= 0 && currentToolItem != null) {
             ItemStack[] liveInv = botManager.getEffectiveInventory(bot);
-            boolean damaged = ToolSelector.applyDurabilityDamage(liveInv, currentToolSlot, random);
-            if (damaged) {
-                botManager.commitEffectiveInventory(bot, liveInv);
-                ItemStack updated = (currentToolSlot < liveInv.length) ? liveInv[currentToolSlot] : null;
-                adapter.setMainHandItem(villager, updated);
-                if (updated != null) {
-                    int remaining = ToolSelector.getRemainingDurability(updated);
-                    if (remaining >= 0 && remaining <= config.getToolMinDurabilityReserve() && !warnedLowDurability) {
-                        owner.sendMessage(Component.text("隨從工具（", NamedTextColor.GOLD)
-                                .append(InventoryHelper.itemName(updated.getType()).color(NamedTextColor.WHITE))
-                                .append(Component.text("）耐久剩餘 " + remaining + "，已觸發保護機制。", NamedTextColor.GOLD)));
-                        warnedLowDurability = true;
+            int targetSlot = (currentToolSlot < liveInv.length
+                    && liveInv[currentToolSlot] != null
+                    && liveInv[currentToolSlot].isSimilar(currentToolItem))
+                    ? currentToolSlot
+                    : -1;
+            if (targetSlot < 0) {
+                for (int i = 0; i < liveInv.length; i++) {
+                    if (liveInv[i] != null && liveInv[i].isSimilar(currentToolItem)) {
+                        targetSlot = i;
+                        break;
                     }
                 }
+            }
+            if (targetSlot >= 0) {
+                boolean damaged = ToolSelector.applyDurabilityDamage(liveInv, targetSlot, random);
+                if (damaged) {
+                    botManager.commitEffectiveInventory(bot, liveInv);
+                    ItemStack updated = (targetSlot < liveInv.length) ? liveInv[targetSlot] : null;
+                    adapter.setMainHandItem(villager, updated);
+                    if (updated != null) {
+                        int remaining = ToolSelector.getRemainingDurability(updated);
+                        if (remaining >= 0 && remaining <= config.getToolMinDurabilityReserve() && !warnedLowDurability) {
+                            owner.sendMessage(Component.text("隨從工具（", NamedTextColor.GOLD)
+                                    .append(InventoryHelper.itemName(updated.getType()).color(NamedTextColor.WHITE))
+                                    .append(Component.text("）耐久剩餘 " + remaining + "，已觸發保護機制。", NamedTextColor.GOLD)));
+                            warnedLowDurability = true;
+                        }
+                    }
+                }
+            } else {
+                adapter.setMainHandItem(villager, null);
             }
         }
 
         if (minedCount % SAVE_EVERY_BLOCKS == 0) {
-            botManager.saveAll();
+            botManager.markDirty();
         }
     }
 

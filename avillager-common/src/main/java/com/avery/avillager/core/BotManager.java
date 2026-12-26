@@ -51,6 +51,7 @@ public class BotManager {
     private final Map<UUID, ItemStack[]> sharedInventoriesByOwner = new HashMap<>();
     private final Map<UUID, InventoryMode> inventoryModeByOwner = new HashMap<>();
     private int tickCounter = 0;
+    private boolean dirty = false;
 
     public BotManager(JavaPlugin plugin, PluginConfig config, VersionAdapter adapter) {
         this.plugin = plugin;
@@ -359,11 +360,15 @@ public class BotManager {
         actor.sendMessage(Component.text("已切換隨從 " + bot.getShortLabel() + " 模式為：" + newMode.getDisplayName(), NamedTextColor.GREEN));
     }
 
+    public void markDirty() {
+        this.dirty = true;
+    }
+
     public void tickAll() {
         tickCounter++;
         boolean refreshVanillaState = (tickCounter % 20 == 0);
         boolean absorbDrops = (tickCounter % 5 == 0);
-        for (BotInstance bot : botsById.values()) {
+        for (BotInstance bot : new ArrayList<>(botsById.values())) {
             Villager villager = bot.getEntity();
             if (villager != null) {
                 if (villager.isSleeping()) {
@@ -378,12 +383,21 @@ public class BotManager {
             }
             bot.tick();
         }
+        if (dirty && tickCounter % 100 == 0) {
+            saveAll();
+        }
     }
 
     /**
-     * 丟物品到村民身邊時，自動吸進 27 格背包（跨組堆疊並同步開啟中的背包 GUI）。
+     * 丟物品到村民身邊時，自動吸進背包（跨組堆疊並同步開啟中的背包 GUI）。
      */
     private void absorbNearbyDrops(BotInstance bot, Villager villager) {
+        if (getEffectiveInventoryMode(bot.getOwnerUuid()) == InventoryMode.PLAYER) {
+            Player owner = Bukkit.getPlayer(bot.getOwnerUuid());
+            if (owner == null || !owner.isOnline()) {
+                return;
+            }
+        }
         double radius = config.getDropAbsorbRadius();
         boolean changed = false;
         for (Entity entity : villager.getNearbyEntities(radius, radius, radius)) {
@@ -408,7 +422,7 @@ public class BotManager {
         }
         if (changed) {
             villager.getWorld().playSound(villager.getLocation(), Sound.ENTITY_ITEM_PICKUP, SoundCategory.NEUTRAL, 0.7f, 1.2f);
-            saveAll();
+            markDirty();
         }
     }
 
@@ -467,6 +481,20 @@ public class BotManager {
             }
             yaml.set(path + ".mode", bot.getMode().name());
             yaml.set(path + ".inventory", Arrays.asList(bot.getInventoryContents()));
+            BuildJob job = bot.getBuildJob();
+            if (job != null && !job.isCompleted() && job.getWorldUuid() != null) {
+                String jobPath = path + ".build-job";
+                yaml.set(jobPath + ".label", job.getLabel());
+                yaml.set(jobPath + ".world", job.getWorldUuid().toString());
+                yaml.set(jobPath + ".index", job.getIndex());
+                yaml.set(jobPath + ".placed-count", job.getPlacedCount());
+                yaml.set(jobPath + ".paused", job.isPaused());
+                List<String> serializedPlan = new ArrayList<>(job.getPlan().size());
+                for (com.avery.avillager.actions.HouseBlueprint.PlannedBlock block : job.getPlan()) {
+                    serializedPlan.add(block.x() + "," + block.y() + "," + block.z() + "," + block.material().name());
+                }
+                yaml.set(jobPath + ".plan", serializedPlan);
+            }
         }
         Set<UUID> allOwners = new HashSet<>();
         allOwners.addAll(sharedInventoriesByOwner.keySet());
@@ -486,6 +514,7 @@ public class BotManager {
         }
         try {
             yaml.save(dataFile);
+            this.dirty = false;
         } catch (IOException ex) {
             plugin.getLogger().warning("儲存隨從資料失敗：" + ex.getMessage());
         }
@@ -504,6 +533,8 @@ public class BotManager {
         YamlConfiguration yaml = YamlConfiguration.loadConfiguration(dataFile);
         ConfigurationSection section = yaml.getConfigurationSection("bots");
         if (section != null) {
+            List<BotInstance> missingNumberBots = new ArrayList<>();
+            Map<UUID, Set<Integer>> usedNumbers = new HashMap<>();
             for (String key : section.getKeys(false)) {
                 try {
                     UUID botId = UUID.fromString(key);
@@ -512,7 +543,8 @@ public class BotManager {
                         continue;
                     }
                     UUID ownerUuid = UUID.fromString(ownerStr);
-                    int number = section.getInt(key + ".number", getNextBotNumber(ownerUuid));
+                    boolean hasNumber = section.contains(key + ".number");
+                    int number = hasNumber ? Math.max(1, section.getInt(key + ".number", 1)) : 0;
                     String nickname = section.getString(key + ".nickname", null);
                     String entityStr = section.getString(key + ".entity");
                     UUID entityUuid = (entityStr != null) ? UUID.fromString(entityStr) : null;
@@ -530,10 +562,31 @@ public class BotManager {
                         }
                         bot.setInventoryContents(items, config.getInventorySize());
                     }
+                    ConfigurationSection jobSec = section.getConfigurationSection(key + ".build-job");
+                    if (jobSec != null) {
+                        BuildJob restored = deserializeBuildJob(jobSec);
+                        if (restored != null) {
+                            bot.setBuildJob(restored);
+                        }
+                    }
                     registerBot(bot);
+                    if (hasNumber && usedNumbers.computeIfAbsent(ownerUuid, k -> new HashSet<>()).add(number)) {
+                        // 已使用明確編號且未重複
+                    } else {
+                        missingNumberBots.add(bot);
+                    }
                 } catch (IllegalArgumentException ex) {
                     plugin.getLogger().warning("跳過無效的隨從紀錄：" + key);
                 }
+            }
+            for (BotInstance bot : missingNumberBots) {
+                Set<Integer> used = usedNumbers.computeIfAbsent(bot.getOwnerUuid(), k -> new HashSet<>());
+                int candidate = 1;
+                while (used.contains(candidate)) {
+                    candidate++;
+                }
+                used.add(candidate);
+                bot.setBotNumber(candidate);
             }
         }
         ConfigurationSection playersSection = yaml.getConfigurationSection("players");
@@ -566,6 +619,44 @@ public class BotManager {
             }
         }
         plugin.getLogger().info("已載入 " + botsById.size() + " 筆隨從資料。");
+    }
+
+    private BuildJob deserializeBuildJob(ConfigurationSection jobSec) {
+        String worldStr = jobSec.getString("world");
+        if (worldStr == null) {
+            return null;
+        }
+        UUID worldUuid = UUID.fromString(worldStr);
+        String label = jobSec.getString("label", "建築藍圖");
+        List<String> rawPlan = jobSec.getStringList("plan");
+        if (rawPlan.isEmpty()) {
+            return null;
+        }
+        List<com.avery.avillager.actions.HouseBlueprint.PlannedBlock> plan = new ArrayList<>(rawPlan.size());
+        for (String entry : rawPlan) {
+            String[] parts = entry.split(",");
+            if (parts.length != 4) {
+                continue;
+            }
+            Material mat = Material.matchMaterial(parts[3]);
+            if (mat == null) {
+                continue;
+            }
+            plan.add(new com.avery.avillager.actions.HouseBlueprint.PlannedBlock(
+                    Integer.parseInt(parts[0]),
+                    Integer.parseInt(parts[1]),
+                    Integer.parseInt(parts[2]),
+                    mat
+            ));
+        }
+        if (plan.isEmpty()) {
+            return null;
+        }
+        BuildJob job = new BuildJob(worldUuid, plan, label);
+        job.setIndex(jobSec.getInt("index", 0));
+        job.setPlacedCount(jobSec.getInt("placed-count", 0));
+        job.setPaused(jobSec.getBoolean("paused", true));
+        return job.isCompleted() ? null : job;
     }
 
     private void registerBot(BotInstance bot) {

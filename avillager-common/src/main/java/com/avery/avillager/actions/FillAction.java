@@ -213,7 +213,7 @@ public class FillAction implements BotTask {
                 job.setPaused(true);
                 bot.setPaused(true);
 
-                Component msg = Component.text("随從背包缺少：", NamedTextColor.YELLOW)
+                Component msg = Component.text("隨從背包缺少：", NamedTextColor.YELLOW)
                         .append(missing.isEmpty()
                                 ? InventoryHelper.itemName(material).color(NamedTextColor.WHITE)
                                 : InventoryHelper.formatMissingMaterials(missing))
@@ -275,7 +275,7 @@ public class FillAction implements BotTask {
 
     private void savePeriodically() {
         if (job.getPlacedCount() % SAVE_EVERY_BLOCKS == 0) {
-            botManager.saveAll();
+            botManager.markDirty();
         }
     }
 

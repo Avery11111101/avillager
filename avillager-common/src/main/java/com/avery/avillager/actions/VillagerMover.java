@@ -51,6 +51,7 @@ public final class VillagerMover {
             int y,
             int z,
             Material material,
+            BlockData originalData,
             boolean consumedFromInventory
     ) {
     }
@@ -223,6 +224,7 @@ public final class VillagerMover {
             return false;
         }
 
+        BlockData originalData = block.getBlockData().clone();
         block.setType(chosen, false);
         villager.swingMainHand();
         Location center = block.getLocation().add(0.5, 0.5, 0.5);
@@ -237,6 +239,7 @@ public final class VillagerMover {
                 block.getY(),
                 block.getZ(),
                 chosen,
+                originalData,
                 consumed
         ));
         return true;
@@ -300,15 +303,19 @@ public final class VillagerMover {
             CoreProtectBridge coreProtect,
             RegionProtectionBridge protection
     ) {
+        Deque<ScaffoldBlock> pending = new ArrayDeque<>();
         while (!placedScaffolds.isEmpty()) {
             ScaffoldBlock s = placedScaffolds.pop();
-            removeScaffoldBlock(bot, owner, s, botManager, coreProtect, protection);
+            if (!removeScaffoldBlock(bot, owner, s, botManager, coreProtect, protection)) {
+                pending.addLast(s);
+            }
         }
+        placedScaffolds.addAll(pending);
         stuckTicks = 0;
         lastPosition = null;
     }
 
-    private void removeScaffoldBlock(
+    private boolean removeScaffoldBlock(
             BotInstance bot,
             Player owner,
             ScaffoldBlock s,
@@ -318,18 +325,27 @@ public final class VillagerMover {
     ) {
         World world = Bukkit.getWorld(s.worldUuid());
         if (world == null || !world.isChunkLoaded(s.x() >> 4, s.z() >> 4)) {
-            return;
+            return false;
         }
         Block block = world.getBlockAt(s.x(), s.y(), s.z());
         if (block.getType() != s.material()) {
-            return;
+            return true;
         }
-        if (owner != null && protection != null && !protection.canBreak(owner, block)) {
-            return;
+        if (protection != null) {
+            if (owner == null) {
+                return false;
+            }
+            if (!protection.canBreak(owner, block)) {
+                return true;
+            }
         }
         BlockData data = block.getBlockData();
         Location center = block.getLocation().add(0.5, 0.5, 0.5);
-        block.setType(Material.AIR, false);
+        if (s.originalData() != null) {
+            block.setBlockData(s.originalData(), false);
+        } else {
+            block.setType(Material.AIR, false);
+        }
         world.playSound(center, data.getSoundGroup().getBreakSound(), SoundCategory.BLOCKS, 0.6f, 1.1f);
         if (coreProtect != null && owner != null) {
             coreProtect.logRemoval(owner.getName(), block.getLocation(), s.material(), data);
@@ -340,6 +356,7 @@ public final class VillagerMover {
                 world.dropItemNaturally(center, leftover);
             }
         }
+        return true;
     }
 
     private static boolean isReplaceable(Block block) {
