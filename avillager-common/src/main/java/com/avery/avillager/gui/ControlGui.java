@@ -54,9 +54,17 @@ public class ControlGui implements InventoryHolder {
     }
 
     private void populateItems(Player viewer) {
+        ItemStack filler = buildButton(Material.GRAY_STAINED_GLASS_PANE, " ", NamedTextColor.DARK_GRAY, List.of());
+        for (int i = 0; i < inventory.getSize(); i++) {
+            inventory.setItem(i, filler);
+        }
+
+        int invSize = (botManager != null) ? botManager.getConfig().getInventorySize() : 27;
         String invModeName = (botManager != null)
                 ? botManager.getEffectiveInventoryMode(bot.getOwnerUuid()).getDisplayName()
                 : "預設";
+        boolean isPlayerMode = (botManager != null)
+                && botManager.getEffectiveInventoryMode(bot.getOwnerUuid()) == com.avery.avillager.api.InventoryMode.PLAYER;
         boolean isSelected = (botManager != null) && botManager.isSelectedBot(bot);
 
         inventory.setItem(SLOT_STATUS, buildButton(
@@ -81,7 +89,7 @@ public class ControlGui implements InventoryHolder {
                 Material.HOPPER,
                 "撿掉落物模式",
                 NamedTextColor.AQUA,
-                List.of("主動幫你撿取周圍的地面掉落物", "自動收進隨從的 27 格背包")
+                List.of("主動幫你撿取周圍的地面掉落物", "自動收進隨從的 " + invSize + " 格背包")
         ));
 
         inventory.setItem(SLOT_STOP, buildButton(
@@ -107,7 +115,9 @@ public class ControlGui implements InventoryHolder {
                 Material.CHEST,
                 "開啟隨從背包",
                 NamedTextColor.AQUA,
-                List.of("目前模式：" + invModeName, "僅擁有者與管理員可開啟")
+                isPlayerMode
+                        ? List.of("目前模式：" + invModeName, "隨從直接使用你的本體背包，無需另開介面")
+                        : List.of("目前模式：" + invModeName, "僅擁有者與管理員可開啟")
         ));
 
         if (botManager == null || botManager.getConfig().isAllowPlayerInventoryModeSwitch()
@@ -141,14 +151,20 @@ public class ControlGui implements InventoryHolder {
                 Material.WOODEN_AXE,
                 "設定選區 Pos1",
                 NamedTextColor.AQUA,
-                List.of("將你目前站立位置設為 pos1")
+                List.of(
+                        formatCoordLine("目前", bot.getPos1()),
+                        "將你目前站立位置設為 pos1"
+                )
         ));
 
         inventory.setItem(SLOT_POS2, buildButton(
                 Material.IRON_AXE,
                 "設定選區 Pos2",
                 NamedTextColor.AQUA,
-                List.of("將你目前站立位置設為 pos2")
+                List.of(
+                        formatCoordLine("目前", bot.getPos2()),
+                        "將你目前站立位置設為 pos2"
+                )
         ));
 
         inventory.setItem(SLOT_MINE, buildButton(
@@ -172,14 +188,14 @@ public class ControlGui implements InventoryHolder {
                 Material.TNT,
                 "收回隨從",
                 NamedTextColor.RED,
-                List.of("移除此隨從實體並清除紀錄")
+                List.of("移除此隨從實體並清除紀錄", "需使用 Shift + 左鍵 確認")
         ));
 
         inventory.setItem(SLOT_PROMPT, buildButton(
                 Material.PAPER,
                 "複製 AI 提示詞",
                 NamedTextColor.AQUA,
-                List.of("在聊天欄輸出可點擊複製的提示詞", "內含座標、選區與 27 格背包摘要")
+                List.of("在聊天欄輸出可點擊複製的提示詞", "內含座標、選區與 " + invSize + " 格背包摘要")
         ));
 
         inventory.setItem(SLOT_RESUME, buildButton(
@@ -188,6 +204,13 @@ public class ControlGui implements InventoryHolder {
                 NamedTextColor.GREEN,
                 List.of("目前狀態：" + bot.getStatusText(), "補料後點擊繼續執行")
         ));
+    }
+
+    private static String formatCoordLine(String prefix, org.bukkit.Location loc) {
+        if (loc == null) {
+            return prefix + "：未設定";
+        }
+        return prefix + "：(" + loc.getBlockX() + ", " + loc.getBlockY() + ", " + loc.getBlockZ() + ")";
     }
 
     private ItemStack buildButton(Material material, String name, NamedTextColor color, List<String> loreLines) {

@@ -7,6 +7,7 @@ import com.avery.avillager.actions.MineAction;
 import com.avery.avillager.actions.PickupAction;
 import com.avery.avillager.ai.BlueprintTextParser;
 import com.avery.avillager.ai.DiscordBlueprintService;
+import com.avery.avillager.ai.LitematicParser;
 import com.avery.avillager.ai.PromptExporter;
 import com.avery.avillager.api.BotMode;
 import com.avery.avillager.api.InventoryMode;
@@ -56,7 +57,7 @@ public class GuiListener implements Listener {
         }
 
         if (holder instanceof BuildManagerGui buildGui) {
-            handleBuildManagerClick(player, buildGui.getBot(), event.getRawSlot());
+            handleBuildManagerClick(player, buildGui.getBot(), event.getRawSlot(), event.isShiftClick());
             return;
         }
 
@@ -84,8 +85,14 @@ public class GuiListener implements Listener {
                 player.sendMessage(Component.text("隨從已停止並原地待命。", NamedTextColor.YELLOW));
                 player.closeInventory();
             }
-            case ControlGui.SLOT_BUILD_MANAGER -> BuildManagerGui.open(player, bot);
-            case ControlGui.SLOT_INVENTORY -> BotInventoryGui.open(player, bot, botManager, botManager.getConfig().getInventorySize());
+            case ControlGui.SLOT_BUILD_MANAGER -> BuildManagerGui.open(player, bot, botManager);
+            case ControlGui.SLOT_INVENTORY -> {
+                if (botManager.getEffectiveInventoryMode(bot.getOwnerUuid()) == InventoryMode.PLAYER) {
+                    player.sendMessage(Component.text("目前已設定為「與玩家共用背包」，隨從直接使用你的本體背包，無需另開介面。", NamedTextColor.AQUA));
+                    return;
+                }
+                BotInventoryGui.open(player, bot, botManager, botManager.getConfig().getInventorySize());
+            }
             case ControlGui.SLOT_INV_MODE -> {
                 if (!botManager.getConfig().isAllowPlayerInventoryModeSwitch()
                         && !player.hasPermission(BotManager.ADMIN_PERMISSION)) {
@@ -144,8 +151,13 @@ public class GuiListener implements Listener {
                 player.closeInventory();
             }
             case ControlGui.SLOT_DISMISS -> {
+                if (!event.isShiftClick()) {
+                    player.sendMessage(Component.text("為避免誤操作，請使用「Shift + 左鍵」點擊以確認收回隨從。", NamedTextColor.YELLOW));
+                    return;
+                }
+                String shortLabel = bot.getShortLabel();
                 botManager.dismissBot(bot);
-                player.sendMessage(Component.text("已收回隨從。", NamedTextColor.GRAY));
+                player.sendMessage(Component.text("已收回聰明的村名 " + shortLabel + "。", NamedTextColor.GRAY));
                 player.closeInventory();
             }
             case ControlGui.SLOT_PROMPT -> {
@@ -162,7 +174,7 @@ public class GuiListener implements Listener {
         }
     }
 
-    private void handleBuildManagerClick(Player player, BotInstance bot, int slot) {
+    private void handleBuildManagerClick(Player player, BotInstance bot, int slot, boolean shiftClick) {
         if (!botManager.canAccess(player, bot)) {
             player.closeInventory();
             player.sendMessage(Component.text("你沒有權限操作這隻隨從。", NamedTextColor.RED));
@@ -185,7 +197,7 @@ public class GuiListener implements Listener {
                     }
                     player.sendMessage(Component.text("已暫停建築並保留進度：" + job.formatProgress(), NamedTextColor.YELLOW));
                 }
-                BuildManagerGui.open(player, bot);
+                BuildManagerGui.open(player, bot, botManager);
             }
             case BuildManagerGui.SLOT_MISSING -> {
                 BuildJob job = bot.getBuildJob();
@@ -213,9 +225,9 @@ public class GuiListener implements Listener {
                                 player.sendMessage(Component.text(result.errorMessage(), NamedTextColor.RED));
                                 return;
                             }
-                            BlueprintTextParser.ParseResult parsed = BlueprintTextParser.parse(
-                                    origin, result.content(), result.sourceLabel()
-                            );
+                            BlueprintTextParser.ParseResult parsed = result.isLitematic()
+                                    ? LitematicParser.parse(origin, result.rawBytes(), result.sourceLabel())
+                                    : BlueprintTextParser.parse(origin, result.content(), result.sourceLabel());
                             if (!parsed.valid()) {
                                 player.sendMessage(Component.text("藍圖解析失敗：" + parsed.errorMessage(), NamedTextColor.RED));
                                 return;
@@ -229,7 +241,7 @@ public class GuiListener implements Listener {
                                     parsed.label()
                             ));
                             player.sendMessage(Component.text(
-                                    "已從 Discord 載入「" + parsed.label() + "」（共 " + parsed.blocks().size() + " 格）並開始施工！",
+                                    "已從 Discord 讀取「" + parsed.label() + "」（共 " + parsed.blocks().size() + " 格）並開始施工！",
                                     NamedTextColor.GREEN
                             ));
                         })
@@ -240,12 +252,17 @@ public class GuiListener implements Listener {
                 player.closeInventory();
             }
             case BuildManagerGui.SLOT_CLEAR -> {
+                if (!shiftClick) {
+                    player.sendMessage(Component.text("為避免誤操作，請使用「Shift + 左鍵」點擊以確認清除建築任務。", NamedTextColor.YELLOW));
+                    return;
+                }
                 if (bot.getCurrentTask() instanceof FillAction) {
                     bot.setTask(null);
                 }
                 bot.setBuildJob(null);
+                botManager.saveAll();
                 player.sendMessage(Component.text("已清除建築任務與保留進度。", NamedTextColor.GRAY));
-                BuildManagerGui.open(player, bot);
+                BuildManagerGui.open(player, bot, botManager);
             }
             case BuildManagerGui.SLOT_BACK -> ControlGui.open(player, bot, botManager);
             default -> {
