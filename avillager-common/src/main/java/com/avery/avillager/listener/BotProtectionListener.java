@@ -1,5 +1,6 @@
 package com.avery.avillager.listener;
 
+import com.avery.avillager.api.InventoryMode;
 import com.avery.avillager.core.BotInstance;
 import com.avery.avillager.core.BotManager;
 import com.avery.avillager.gui.ControlGui;
@@ -53,7 +54,7 @@ public class BotProtectionListener implements Listener {
             player.sendMessage(Component.text("這不是你的隨從，無法開啟控制介面。", NamedTextColor.RED));
             return;
         }
-        ControlGui.open(player, bot);
+        ControlGui.open(player, bot, botManager);
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
@@ -88,25 +89,53 @@ public class BotProtectionListener implements Listener {
         }
 
         Location deathLoc = event.getEntity().getLocation();
-        boolean shouldDrop = botManager.getAdapter().shouldDropInventoryOnDeath(
-                deathLoc.getWorld(),
-                botManager.getConfig().getDropPolicy()
-        );
+        InventoryMode invMode = botManager.getEffectiveInventoryMode(bot.getOwnerUuid());
+        boolean shouldDrop = false;
+        String dropNote;
 
-        if (shouldDrop) {
-            for (ItemStack item : bot.getInventoryContents()) {
-                if (item != null && !item.getType().isAir()) {
-                    deathLoc.getWorld().dropItemNaturally(deathLoc, item.clone());
+        if (invMode == InventoryMode.PLAYER) {
+            // 與玩家共用本體背包時，隨從死亡絕不噴出玩家的背包
+            dropNote = "你的聰明村民 " + bot.getShortLabel() + " 不幸陣亡（與玩家共用背包，物品安全保留）。";
+        } else if (invMode == InventoryMode.SHARED) {
+            int remainingBots = botManager.getBotsByOwner(bot.getOwnerUuid()).size();
+            boolean ruleDrop = botManager.getAdapter().shouldDropInventoryOnDeath(
+                    deathLoc.getWorld(),
+                    botManager.getConfig().getDropPolicy()
+            );
+            if (remainingBots <= 1 && ruleDrop) {
+                shouldDrop = true;
+                ItemStack[] shared = botManager.getSharedInventory(bot.getOwnerUuid());
+                for (int i = 0; i < shared.length; i++) {
+                    ItemStack item = shared[i];
+                    if (item != null && !item.getType().isAir()) {
+                        deathLoc.getWorld().dropItemNaturally(deathLoc, item.clone());
+                        shared[i] = null;
+                    }
+                }
+                dropNote = "你最後一隻聰明村民 " + bot.getShortLabel() + " 不幸陣亡，共用背包物品已掉落。";
+            } else {
+                dropNote = "你的聰明村民 " + bot.getShortLabel() + " 不幸陣亡（共用背包物品已安全保留）。";
+            }
+        } else {
+            shouldDrop = botManager.getAdapter().shouldDropInventoryOnDeath(
+                    deathLoc.getWorld(),
+                    botManager.getConfig().getDropPolicy()
+            );
+            if (shouldDrop) {
+                for (ItemStack item : bot.getInventoryContents()) {
+                    if (item != null && !item.getType().isAir()) {
+                        deathLoc.getWorld().dropItemNaturally(deathLoc, item.clone());
+                    }
                 }
             }
+            dropNote = shouldDrop
+                    ? "你的聰明村民 " + bot.getShortLabel() + " 不幸陣亡，獨立背包物品已掉落在死亡地點。"
+                    : "你的聰明村民 " + bot.getShortLabel() + " 不幸陣亡（依規則未掉落背包物品）。";
         }
 
         Player owner = Bukkit.getPlayer(bot.getOwnerUuid());
         if (owner != null && owner.isOnline()) {
-            String msg = shouldDrop
-                    ? "你的聰明村民不幸陣亡，背包物品已掉落在死亡地點。"
-                    : "你的聰明村民不幸陣亡（依規則未掉落背包物品）。";
-            owner.sendMessage(Component.text(msg, NamedTextColor.RED));
+            owner.sendMessage(Component.text(dropNote, NamedTextColor.RED));
         }
 
         botManager.removeBotRecord(bot);

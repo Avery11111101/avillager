@@ -106,7 +106,7 @@ public class MineAction implements BotTask {
         Block targetBlock = findNextTargetBlock(world, owner);
         if (targetBlock == null) {
             if (index >= queue.size()) {
-                mover.cleanupAll(bot, owner, cp, prot);
+                mover.cleanupAll(bot, owner, botManager, cp, prot);
                 adapter.setMainHandItem(villager, null);
                 owner.sendMessage(Component.text(
                         "挖掘任務完成！共挖掘 " + minedCount + " 個方塊。",
@@ -125,7 +125,7 @@ public class MineAction implements BotTask {
             return;
         }
 
-        boolean arrived = mover.moveToward(bot, owner, blockCenter, MINE_REACH, 1.15, cp, prot);
+        boolean arrived = mover.moveToward(bot, owner, blockCenter, MINE_REACH, 1.15, botManager, cp, prot);
         if (!arrived) {
             return;
         }
@@ -210,7 +210,7 @@ public class MineAction implements BotTask {
         }
 
         ToolSelector.SelectedTool selected = ToolSelector.selectBestTool(
-                bot.getInventoryContents(),
+                botManager.getEffectiveInventory(bot),
                 block,
                 adapter,
                 config.getToolMinDurabilityReserve()
@@ -275,28 +275,31 @@ public class MineAction implements BotTask {
         minedCount++;
 
         for (ItemStack drop : drops) {
-            ItemStack leftover = InventoryHelper.addItem(bot.getInventoryContents(), drop);
+            ItemStack leftover = botManager.addItemToBot(bot, drop);
             if (leftover != null && leftover.getAmount() > 0) {
                 world.dropItemNaturally(dropLoc, leftover);
             }
         }
 
         if (currentToolSlot >= 0) {
-            boolean damaged = ToolSelector.applyDurabilityDamage(bot.getInventoryContents(), currentToolSlot, random);
+            ItemStack[] liveInv = botManager.getEffectiveInventory(bot);
+            boolean damaged = ToolSelector.applyDurabilityDamage(liveInv, currentToolSlot, random);
             if (damaged) {
-                ItemStack updated = bot.getInventoryContents()[currentToolSlot];
+                botManager.commitEffectiveInventory(bot, liveInv);
+                ItemStack updated = (currentToolSlot < liveInv.length) ? liveInv[currentToolSlot] : null;
                 adapter.setMainHandItem(villager, updated);
-                int remaining = ToolSelector.getRemainingDurability(updated);
-                if (remaining >= 0 && remaining <= config.getToolMinDurabilityReserve() && !warnedLowDurability) {
-                    owner.sendMessage(Component.text("隨從工具（", NamedTextColor.GOLD)
-                            .append(InventoryHelper.itemName(updated.getType()).color(NamedTextColor.WHITE))
-                            .append(Component.text("）耐久剩餘 " + remaining + "，已觸發保護機制。", NamedTextColor.GOLD)));
-                    warnedLowDurability = true;
+                if (updated != null) {
+                    int remaining = ToolSelector.getRemainingDurability(updated);
+                    if (remaining >= 0 && remaining <= config.getToolMinDurabilityReserve() && !warnedLowDurability) {
+                        owner.sendMessage(Component.text("隨從工具（", NamedTextColor.GOLD)
+                                .append(InventoryHelper.itemName(updated.getType()).color(NamedTextColor.WHITE))
+                                .append(Component.text("）耐久剩餘 " + remaining + "，已觸發保護機制。", NamedTextColor.GOLD)));
+                        warnedLowDurability = true;
+                    }
                 }
             }
         }
 
-        botManager.syncOpenInventoryViews(bot);
         if (minedCount % SAVE_EVERY_BLOCKS == 0) {
             botManager.saveAll();
         }
@@ -313,7 +316,7 @@ public class MineAction implements BotTask {
     public void stop(BotInstance bot) {
         Villager villager = bot.getEntity();
         Player owner = Bukkit.getPlayer(bot.getOwnerUuid());
-        mover.cleanupAll(bot, owner, botManager.getCoreProtect(), botManager.getProtection());
+        mover.cleanupAll(bot, owner, botManager, botManager.getCoreProtect(), botManager.getProtection());
         if (villager != null) {
             villager.getPathfinder().stopPathfinding();
             adapter.setMainHandItem(villager, null);

@@ -5,6 +5,12 @@
 ## 主要功能
 
 - **多版本獨立打包**：為 `26.3`、`26.4`、`26.4.1` 各別產出獨立的 `.jar`（內建對應適配層與 `api-version`），請依伺服器版本下載安裝。
+- **多隨從辨識與指令選取**：
+  - 每隻隨從自動賦予編號（`#1`、`#2`…）並顯示於頭頂名稱，支援 `/avillager rename <名稱>` 自訂名稱。
+  - 提供 `/avillager list` 列出所有隨從（座標、狀態、目前選中對象）、`/avillager select <編號|名稱>` 切換預設目標、`/avillager dismiss <編號|名稱|all>` 收回指定或全部隨從，且所有指令尾端皆支援加上 `@編號` 或 `@名稱` 直接指定（如 `/avillager follow @2`）。
+- **三段式背包模式（預設共用背包＋與玩家共用背包）**：
+  - `config.yml` 新增 `inventory-mode`（預設 `shared` 共用背包池，可改 `independent` 獨立背包，或 `player` 直接與玩家本體背包共用），亦支援玩家透過 `/avillager invmode` 或控制面板按鈕切換。
+  - `shared` 模式下只有最後一隻隨從陣亡才會依死亡規則掉落共用背包；`player` 模式下隨從陣亡絕不噴出玩家本體背包。
 - **權限與持久化背包**：每位玩家預設可召喚 `1` 隻隨從，內建 `27` 格虛擬背包（僅擁有者與管理員可開啟，重啟伺服器不遺失）。
 - **可受傷與護衛模式**：
   - 隨從可受到怪物與環境傷害，預設免疫擁有者誤傷，並關閉原版交易介面。
@@ -46,7 +52,11 @@
 
 | 指令 | 說明 | 權限 |
 | :--- | :--- | :--- |
-| `/avillager summon` | 召喚你的專屬村民隨從 | `avillager.use` |
+| `/avillager summon` | 召喚你的專屬村民隨從（自動編號 `#1`、`#2`…） | `avillager.use` |
+| `/avillager list` | 列出所有隨從的編號、名稱、狀態與座標 | `avillager.use` |
+| `/avillager select <編號\|名稱>` | 切換預設控制的隨從目標 | `avillager.use` |
+| `/avillager rename <名稱> [@編號]` | 重新命名隨從方便辨識 | `avillager.use` |
+| `/avillager invmode <shared\|player\|independent>` | 切換背包模式（共用 / 與玩家共用 / 獨立） | `avillager.use` |
 | `/avillager gui` | 開啟控制介面 | `avillager.use` |
 | `/avillager build` | 開啟建築管理面板 | `avillager.use` |
 | `/avillager inv` | 開啟 27 格專屬背包 | `avillager.use` |
@@ -61,7 +71,7 @@
 | `/avillager prompt` | 產生可點擊複製的 AI 提示詞 | `avillager.use` |
 | `/avillager dc <upload\|fetch>` | 上傳或從 Discord 讀取 AI 藍圖 | `avillager.use` |
 | `/avillager run <AI短指令>` | 解析並執行 AI 回覆的短指令 | `avillager.use` |
-| `/avillager dismiss` | 收回並移除隨從 | `avillager.use` |
+| `/avillager dismiss [編號\|名稱\|all]` | 收回指定或全部隨從（各指令尾端可加 `@編號`） | `avillager.use` |
 | `/avillager mode <survival\|creative>` | 切換隨從生存／創造模式 | `avillager.admin` |
 | `/avillager reload` | 重新載入 `config.yml` | `avillager.admin` |
 

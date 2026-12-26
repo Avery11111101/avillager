@@ -152,7 +152,7 @@ public class FillAction implements BotTask {
         HouseBlueprint.PlannedBlock target = findNextTarget(world, owner, bot);
         if (target == null) {
             if (job.isCompleted()) {
-                mover.cleanupAll(bot, owner, cp, prot);
+                mover.cleanupAll(bot, owner, botManager, cp, prot);
                 adapter.setMainHandItem(villager, null);
                 owner.sendMessage(Component.text(
                         job.getLabel() + "任務完成！共放置 " + job.getPlacedCount() + " 個方塊。",
@@ -175,7 +175,7 @@ public class FillAction implements BotTask {
             return;
         }
 
-        boolean arrived = mover.moveToward(bot, owner, blockCenter, PLACE_REACH, 1.15, cp, prot);
+        boolean arrived = mover.moveToward(bot, owner, blockCenter, PLACE_REACH, 1.15, botManager, cp, prot);
         if (!arrived) {
             return;
         }
@@ -207,13 +207,13 @@ public class FillAction implements BotTask {
         }
 
         if (bot.getMode() == BotMode.SURVIVAL) {
-            if (!InventoryHelper.consumeOne(bot.getInventoryContents(), material)) {
-                Map<Material, Integer> missing = job.calculateMissingMaterials(world, bot.getInventoryContents());
+            if (!botManager.consumeMaterialFromBot(bot, material)) {
+                Map<Material, Integer> missing = job.calculateMissingMaterials(world, botManager.getEffectiveInventory(bot));
                 adapter.setMainHandItem(villager, null);
                 job.setPaused(true);
                 bot.setPaused(true);
 
-                Component msg = Component.text("隨從背包缺少：", NamedTextColor.YELLOW)
+                Component msg = Component.text("随從背包缺少：", NamedTextColor.YELLOW)
                         .append(missing.isEmpty()
                                 ? InventoryHelper.itemName(material).color(NamedTextColor.WHITE)
                                 : InventoryHelper.formatMissingMaterials(missing))
@@ -222,7 +222,6 @@ public class FillAction implements BotTask {
                 botManager.saveAll();
                 return;
             }
-            botManager.syncOpenInventoryViews(bot);
         }
 
         adapter.setMainHandItem(villager, new ItemStack(material));
@@ -284,7 +283,7 @@ public class FillAction implements BotTask {
     public void stop(BotInstance bot) {
         Villager villager = bot.getEntity();
         Player owner = Bukkit.getPlayer(bot.getOwnerUuid());
-        mover.cleanupAll(bot, owner, botManager.getCoreProtect(), botManager.getProtection());
+        mover.cleanupAll(bot, owner, botManager, botManager.getCoreProtect(), botManager.getProtection());
         if (villager != null) {
             villager.getPathfinder().stopPathfinding();
             adapter.setMainHandItem(villager, null);

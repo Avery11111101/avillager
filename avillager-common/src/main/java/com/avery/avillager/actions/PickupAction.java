@@ -58,7 +58,7 @@ public class PickupAction implements BotTask {
 
         if (!villager.getWorld().equals(owner.getWorld())) {
             // 僅允許傳送至擁有者玩家
-            mover.cleanupAll(bot, owner, botManager.getCoreProtect(), botManager.getProtection());
+            mover.cleanupAll(bot, owner, botManager, botManager.getCoreProtect(), botManager.getProtection());
             villager.teleport(owner.getLocation());
             return;
         }
@@ -72,12 +72,12 @@ public class PickupAction implements BotTask {
 
         Item target = findNearestPickableItem(bot, villager, owner);
         if (target == null) {
-            mover.cleanupFarScaffolds(bot, owner, cp, prot, 2.8);
+            mover.cleanupFarScaffolds(bot, owner, botManager, cp, prot, 2.8);
             double distSq = villager.getLocation().distanceSquared(owner.getLocation());
             double tpDist = config.getFollowTeleportDistance();
             double followDist = config.getFollowDistance();
             if (distSq > tpDist * tpDist) {
-                mover.cleanupAll(bot, owner, cp, prot);
+                mover.cleanupAll(bot, owner, botManager, cp, prot);
                 villager.teleport(owner.getLocation());
                 villager.getPathfinder().stopPathfinding();
             } else if (distSq > followDist * followDist) {
@@ -89,13 +89,13 @@ public class PickupAction implements BotTask {
         }
 
         Location itemLoc = target.getLocation();
-        boolean arrived = mover.moveToward(bot, owner, itemLoc, PICKUP_REACH, 1.25, cp, prot);
+        boolean arrived = mover.moveToward(bot, owner, itemLoc, PICKUP_REACH, 1.25, botManager, cp, prot);
         if (!arrived) {
             return;
         }
 
         ItemStack stack = target.getItemStack();
-        ItemStack leftover = InventoryHelper.addItem(bot.getInventoryContents(), stack);
+        ItemStack leftover = botManager.addItemToBot(bot, stack);
         if (leftover == null || leftover.getAmount() <= 0) {
             pickedCount += stack.getAmount();
             target.remove();
@@ -106,7 +106,7 @@ public class PickupAction implements BotTask {
             warnedFull = false;
         } else {
             if (!warnedFull) {
-                owner.sendMessage(Component.text("隨從背包已滿，無法繼續撿取掉落物！", NamedTextColor.YELLOW));
+                owner.sendMessage(Component.text("背包已滿，無法繼續撿取掉落物！", NamedTextColor.YELLOW));
                 warnedFull = true;
             }
             return;
@@ -114,7 +114,6 @@ public class PickupAction implements BotTask {
 
         villager.swingMainHand();
         villager.getWorld().playSound(villager.getLocation(), Sound.ENTITY_ITEM_PICKUP, SoundCategory.NEUTRAL, 0.7f, 1.2f);
-        botManager.syncOpenInventoryViews(bot);
         botManager.saveAll();
     }
 
@@ -131,7 +130,7 @@ public class PickupAction implements BotTask {
             if (stack.getType().isAir() || stack.getAmount() <= 0) {
                 continue;
             }
-            if (!InventoryHelper.hasSpaceFor(bot.getInventoryContents(), stack)) {
+            if (!botManager.hasSpaceInBot(bot, stack)) {
                 continue;
             }
             double dSq = item.getLocation().distanceSquared(villager.getLocation());
@@ -153,7 +152,7 @@ public class PickupAction implements BotTask {
             if (stack.getType().isAir() || stack.getAmount() <= 0) {
                 continue;
             }
-            if (!InventoryHelper.hasSpaceFor(bot.getInventoryContents(), stack)) {
+            if (!botManager.hasSpaceInBot(bot, stack)) {
                 continue;
             }
             double dSq = item.getLocation().distanceSquared(villager.getLocation());
@@ -169,7 +168,7 @@ public class PickupAction implements BotTask {
     public void stop(BotInstance bot) {
         Villager villager = bot.getEntity();
         Player owner = Bukkit.getPlayer(bot.getOwnerUuid());
-        mover.cleanupAll(bot, owner, botManager.getCoreProtect(), botManager.getProtection());
+        mover.cleanupAll(bot, owner, botManager, botManager.getCoreProtect(), botManager.getProtection());
         if (villager != null) {
             villager.getPathfinder().stopPathfinding();
         }

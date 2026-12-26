@@ -9,6 +9,7 @@ import com.avery.avillager.ai.BlueprintTextParser;
 import com.avery.avillager.ai.DiscordBlueprintService;
 import com.avery.avillager.ai.PromptExporter;
 import com.avery.avillager.api.BotMode;
+import com.avery.avillager.api.InventoryMode;
 import com.avery.avillager.core.BlockRegion;
 import com.avery.avillager.core.BotInstance;
 import com.avery.avillager.core.BotManager;
@@ -84,7 +85,23 @@ public class GuiListener implements Listener {
                 player.closeInventory();
             }
             case ControlGui.SLOT_BUILD_MANAGER -> BuildManagerGui.open(player, bot);
-            case ControlGui.SLOT_INVENTORY -> BotInventoryGui.open(player, bot, botManager.getConfig().getInventorySize());
+            case ControlGui.SLOT_INVENTORY -> BotInventoryGui.open(player, bot, botManager, botManager.getConfig().getInventorySize());
+            case ControlGui.SLOT_INV_MODE -> {
+                if (!botManager.getConfig().isAllowPlayerInventoryModeSwitch()
+                        && !player.hasPermission(BotManager.ADMIN_PERMISSION)) {
+                    player.sendMessage(Component.text("伺服器已關閉玩家自行切換背包模式。", NamedTextColor.RED));
+                    return;
+                }
+                InventoryMode next = botManager.getEffectiveInventoryMode(bot.getOwnerUuid()).next();
+                botManager.setPlayerInventoryMode(bot.getOwnerUuid(), next);
+                player.sendMessage(Component.text("已切換背包模式為：" + next.getDisplayName(), NamedTextColor.AQUA));
+                ControlGui.open(player, bot, botManager);
+            }
+            case ControlGui.SLOT_SELECT -> {
+                botManager.selectBot(player.getUniqueId(), bot);
+                player.sendMessage(Component.text("已將 " + bot.getShortLabel() + " 設為指令預設控制目標！", NamedTextColor.GREEN));
+                ControlGui.open(player, bot, botManager);
+            }
             case ControlGui.SLOT_MODE -> {
                 if (!player.hasPermission(BotManager.ADMIN_PERMISSION)) {
                     player.sendMessage(Component.text("只有管理員可以切換創造模式。", NamedTextColor.RED));
@@ -92,7 +109,7 @@ public class GuiListener implements Listener {
                 }
                 BotMode next = (bot.getMode() == BotMode.CREATIVE) ? BotMode.SURVIVAL : BotMode.CREATIVE;
                 botManager.updateBotMode(bot, next, player);
-                ControlGui.open(player, bot);
+                ControlGui.open(player, bot, botManager);
             }
             case ControlGui.SLOT_POS1 -> {
                 Location loc = player.getLocation().getBlock().getLocation();
@@ -101,7 +118,7 @@ public class GuiListener implements Listener {
                         "已設定選區點 pos1：(" + loc.getBlockX() + ", " + loc.getBlockY() + ", " + loc.getBlockZ() + ")",
                         NamedTextColor.AQUA
                 ));
-                ControlGui.open(player, bot);
+                ControlGui.open(player, bot, botManager);
             }
             case ControlGui.SLOT_POS2 -> {
                 Location loc = player.getLocation().getBlock().getLocation();
@@ -110,7 +127,7 @@ public class GuiListener implements Listener {
                         "已設定選區點 pos2：(" + loc.getBlockX() + ", " + loc.getBlockY() + ", " + loc.getBlockZ() + ")",
                         NamedTextColor.AQUA
                 ));
-                ControlGui.open(player, bot);
+                ControlGui.open(player, bot, botManager);
             }
             case ControlGui.SLOT_MINE -> {
                 BlockRegion region = bot.getRegion();
@@ -177,7 +194,7 @@ public class GuiListener implements Listener {
                     return;
                 }
                 World world = Bukkit.getWorld(job.getWorldUuid());
-                Map<Material, Integer> missing = job.calculateMissingMaterials(world, bot.getInventoryContents());
+                Map<Material, Integer> missing = job.calculateMissingMaterials(world, botManager.getEffectiveInventory(bot));
                 if (missing.isEmpty()) {
                     player.sendMessage(Component.text("隨從背包內建材充足，可繼續施工！", NamedTextColor.GREEN));
                 } else {
@@ -230,7 +247,7 @@ public class GuiListener implements Listener {
                 player.sendMessage(Component.text("已清除建築任務與保留進度。", NamedTextColor.GRAY));
                 BuildManagerGui.open(player, bot);
             }
-            case BuildManagerGui.SLOT_BACK -> ControlGui.open(player, bot);
+            case BuildManagerGui.SLOT_BACK -> ControlGui.open(player, bot, botManager);
             default -> {
                 // 忽略其他格位
             }
@@ -279,7 +296,7 @@ public class GuiListener implements Listener {
         InventoryHolder holder = event.getInventory().getHolder();
         if (holder instanceof BotInventoryGui invGui) {
             BotInstance bot = invGui.getBot();
-            bot.setInventoryContents(event.getInventory().getContents(), botManager.getConfig().getInventorySize());
+            botManager.commitEffectiveInventory(bot, event.getInventory().getContents());
             botManager.saveAll();
         }
     }

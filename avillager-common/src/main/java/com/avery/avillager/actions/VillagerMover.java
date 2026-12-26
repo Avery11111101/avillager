@@ -4,7 +4,7 @@ import com.avery.avillager.api.BotMode;
 import com.avery.avillager.compat.CoreProtectBridge;
 import com.avery.avillager.compat.RegionProtectionBridge;
 import com.avery.avillager.core.BotInstance;
-import com.avery.avillager.core.InventoryHelper;
+import com.avery.avillager.core.BotManager;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -76,6 +76,7 @@ public final class VillagerMover {
             Location targetCenter,
             double reach,
             double speed,
+            BotManager botManager,
             CoreProtectBridge coreProtect,
             RegionProtectionBridge protection
     ) {
@@ -110,11 +111,11 @@ public final class VillagerMover {
         } else {
             stuckTicks = 0;
             lastPosition = current.clone();
-            cleanupFarScaffolds(bot, owner, coreProtect, protection, 3.2);
+            cleanupFarScaffolds(bot, owner, botManager, coreProtect, protection, 3.2);
         }
 
         if (stuckTicks >= STUCK_BEFORE_SCAFFOLD_TICKS && scaffoldCooldown <= 0) {
-            tryPlaceScaffoldStep(bot, owner, villager, targetCenter, coreProtect, protection);
+            tryPlaceScaffoldStep(bot, owner, villager, targetCenter, botManager, coreProtect, protection);
             stuckTicks = 0;
             scaffoldCooldown = SCAFFOLD_COOLDOWN_TICKS;
         }
@@ -127,11 +128,12 @@ public final class VillagerMover {
             Player owner,
             Villager villager,
             Location targetCenter,
+            BotManager botManager,
             CoreProtectBridge coreProtect,
             RegionProtectionBridge protection
     ) {
         if (placedScaffolds.size() >= MAX_ACTIVE_SCAFFOLDS) {
-            cleanupOldestScaffold(bot, owner, coreProtect, protection);
+            cleanupOldestScaffold(bot, owner, botManager, coreProtect, protection);
         }
 
         World world = villager.getWorld();
@@ -148,7 +150,7 @@ public final class VillagerMover {
         if (dy > 1.2) {
             Block feetBlock = world.getBlockAt(bx, by, bz);
             if (isReplaceable(feetBlock) && canPlaceScaffold(owner, feetBlock, protection)) {
-                placeScaffold(bot, owner, villager, feetBlock, coreProtect);
+                placeScaffold(bot, owner, villager, feetBlock, botManager, coreProtect);
                 villager.setVelocity(new Vector(0, 0.48, 0));
                 return;
             }
@@ -157,7 +159,7 @@ public final class VillagerMover {
             int stepZ = Integer.compare((int) Math.round(dz), 0);
             Block aheadFeet = world.getBlockAt(bx + stepX, by, bz + stepZ);
             if (isReplaceable(aheadFeet) && canPlaceScaffold(owner, aheadFeet, protection)) {
-                placeScaffold(bot, owner, villager, aheadFeet, coreProtect);
+                placeScaffold(bot, owner, villager, aheadFeet, botManager, coreProtect);
                 villager.setVelocity(new Vector(stepX * 0.25, 0.42, stepZ * 0.25));
                 return;
             }
@@ -170,14 +172,14 @@ public final class VillagerMover {
             int stepZ = (Math.abs(dz) > Math.abs(dx)) ? (dz > 0 ? 1 : -1) : 0;
             Block bridgeBlock = world.getBlockAt(bx + stepX, by - 1, bz + stepZ);
             if (isReplaceable(bridgeBlock) && canPlaceScaffold(owner, bridgeBlock, protection)) {
-                placeScaffold(bot, owner, villager, bridgeBlock, coreProtect);
+                placeScaffold(bot, owner, villager, bridgeBlock, botManager, coreProtect);
                 villager.setVelocity(new Vector(stepX * 0.32, 0.18, stepZ * 0.32));
                 return;
             }
             // 若前方有障礙物且目標更高，墊前方同一層幫助跨越
             Block stepBlock = world.getBlockAt(bx + stepX, by, bz + stepZ);
             if (dy >= -0.2 && isReplaceable(stepBlock) && canPlaceScaffold(owner, stepBlock, protection)) {
-                placeScaffold(bot, owner, villager, stepBlock, coreProtect);
+                placeScaffold(bot, owner, villager, stepBlock, botManager, coreProtect);
                 villager.setVelocity(new Vector(stepX * 0.28, 0.42, stepZ * 0.28));
             }
         }
@@ -195,6 +197,7 @@ public final class VillagerMover {
             Player owner,
             Villager villager,
             Block block,
+            BotManager botManager,
             CoreProtectBridge coreProtect
     ) {
         Material chosen = null;
@@ -204,7 +207,7 @@ public final class VillagerMover {
             chosen = Material.DIRT;
         } else {
             for (Material candidate : PREFERRED_SCAFFOLDS) {
-                if (InventoryHelper.consumeOne(bot.getInventoryContents(), candidate)) {
+                if (botManager.consumeMaterialFromBot(bot, candidate)) {
                     chosen = candidate;
                     consumed = true;
                     break;
@@ -245,6 +248,7 @@ public final class VillagerMover {
     public void cleanupFarScaffolds(
             BotInstance bot,
             Player owner,
+            BotManager botManager,
             CoreProtectBridge coreProtect,
             RegionProtectionBridge protection,
             double minDistance
@@ -265,7 +269,7 @@ public final class VillagerMover {
             }
             Location sLoc = new Location(w, s.x() + 0.5, s.y() + 0.5, s.z() + 0.5);
             if (!vLoc.getWorld().equals(w) || vLoc.distanceSquared(sLoc) >= minDistSq) {
-                removeScaffoldBlock(bot, owner, s, coreProtect, protection);
+                removeScaffoldBlock(bot, owner, s, botManager, coreProtect, protection);
             } else {
                 keep.addLast(s);
             }
@@ -276,12 +280,13 @@ public final class VillagerMover {
     private void cleanupOldestScaffold(
             BotInstance bot,
             Player owner,
+            BotManager botManager,
             CoreProtectBridge coreProtect,
             RegionProtectionBridge protection
     ) {
         ScaffoldBlock oldest = placedScaffolds.pollLast();
         if (oldest != null) {
-            removeScaffoldBlock(bot, owner, oldest, coreProtect, protection);
+            removeScaffoldBlock(bot, owner, oldest, botManager, coreProtect, protection);
         }
     }
 
@@ -291,12 +296,13 @@ public final class VillagerMover {
     public void cleanupAll(
             BotInstance bot,
             Player owner,
+            BotManager botManager,
             CoreProtectBridge coreProtect,
             RegionProtectionBridge protection
     ) {
         while (!placedScaffolds.isEmpty()) {
             ScaffoldBlock s = placedScaffolds.pop();
-            removeScaffoldBlock(bot, owner, s, coreProtect, protection);
+            removeScaffoldBlock(bot, owner, s, botManager, coreProtect, protection);
         }
         stuckTicks = 0;
         lastPosition = null;
@@ -306,6 +312,7 @@ public final class VillagerMover {
             BotInstance bot,
             Player owner,
             ScaffoldBlock s,
+            BotManager botManager,
             CoreProtectBridge coreProtect,
             RegionProtectionBridge protection
     ) {
@@ -328,7 +335,7 @@ public final class VillagerMover {
             coreProtect.logRemoval(owner.getName(), block.getLocation(), s.material(), data);
         }
         if (s.consumedFromInventory()) {
-            ItemStack leftover = InventoryHelper.addItem(bot.getInventoryContents(), new ItemStack(s.material()));
+            ItemStack leftover = botManager.addItemToBot(bot, new ItemStack(s.material()));
             if (leftover != null && leftover.getAmount() > 0) {
                 world.dropItemNaturally(center, leftover);
             }

@@ -3,6 +3,13 @@
 
 max-bots-per-player: 1
 inventory-size: 27
+# 隨從背包模式：
+#   shared      = 預設，同一玩家的全部隨從共用一個隨從背包池
+#   independent = 每隻隨從各自擁有獨立背包
+#   player      = 直接與擁有者玩家的本體背包共用
+inventory-mode: shared
+# 是否允許玩家自行用 /avillager invmode 或控制面板切換背包模式
+allow-player-inventory-mode-switch: true
 
 protection:
   # false = 可受傷模式（會扣血死亡）

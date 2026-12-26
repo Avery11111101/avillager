@@ -16,6 +16,8 @@ public class BotInstance {
 
     private final UUID botId;
     private final UUID ownerUuid;
+    private int botNumber;
+    private String nickname;
     private UUID entityUuid;
     private BotMode mode;
     private ItemStack[] inventoryContents;
@@ -30,8 +32,15 @@ public class BotInstance {
     private long threatExpireAtMillis;
 
     public BotInstance(UUID botId, UUID ownerUuid, UUID entityUuid, BotMode mode, int inventorySize) {
+        this(botId, ownerUuid, 1, null, entityUuid, mode, inventorySize);
+    }
+
+    public BotInstance(UUID botId, UUID ownerUuid, int botNumber, String nickname,
+                       UUID entityUuid, BotMode mode, int inventorySize) {
         this.botId = botId;
         this.ownerUuid = ownerUuid;
+        this.botNumber = Math.max(1, botNumber);
+        this.nickname = (nickname == null || nickname.isBlank()) ? null : nickname.trim();
         this.entityUuid = entityUuid;
         this.mode = (mode == null) ? BotMode.SURVIVAL : mode;
         this.inventoryContents = new ItemStack[inventorySize];
@@ -40,6 +49,28 @@ public class BotInstance {
 
     public UUID getBotId() { return botId; }
     public UUID getOwnerUuid() { return ownerUuid; }
+    public int getBotNumber() { return botNumber; }
+    public void setBotNumber(int botNumber) { this.botNumber = Math.max(1, botNumber); }
+    public String getNickname() { return nickname; }
+    public void setNickname(String nickname) {
+        this.nickname = (nickname == null || nickname.isBlank()) ? null : nickname.trim();
+    }
+
+    public String getShortLabel() {
+        return (nickname != null) ? ("#" + botNumber + " " + nickname) : ("#" + botNumber);
+    }
+
+    public String formatDisplayLabel(String ownerName) {
+        String base = ownerName + " #" + botNumber;
+        if (nickname != null) {
+            base += " (" + nickname + ")";
+        }
+        if (mode == BotMode.CREATIVE) {
+            base += " [創造]";
+        }
+        return base;
+    }
+
     public UUID getEntityUuid() { return entityUuid; }
     public void setEntityUuid(UUID entityUuid) { this.entityUuid = entityUuid; }
 

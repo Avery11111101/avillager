@@ -1,6 +1,7 @@
 package com.avery.avillager.core;
 
 import com.avery.avillager.api.DropPolicy;
+import com.avery.avillager.api.InventoryMode;
 import org.bukkit.configuration.file.FileConfiguration;
 
 /**
@@ -10,6 +11,8 @@ public class PluginConfig {
 
     private int maxBotsPerPlayer = 1;
     private int inventorySize = 27;
+    private InventoryMode defaultInventoryMode = InventoryMode.SHARED;
+    private boolean allowPlayerInventoryModeSwitch = true;
 
     private boolean invulnerable = false;
     private boolean preventOwnerDamage = true;
@@ -40,6 +43,8 @@ public class PluginConfig {
         this.maxBotsPerPlayer = Math.max(1, config.getInt("max-bots-per-player", 1));
         int rawSize = config.getInt("inventory-size", 27);
         this.inventorySize = (rawSize == 54) ? 54 : 27;
+        this.defaultInventoryMode = InventoryMode.fromString(config.getString("inventory-mode", "shared"));
+        this.allowPlayerInventoryModeSwitch = config.getBoolean("allow-player-inventory-mode-switch", true);
 
         this.invulnerable = config.getBoolean("protection.invulnerable", false);
         this.preventOwnerDamage = config.getBoolean("protection.prevent-owner-damage", true);
@@ -69,6 +74,8 @@ public class PluginConfig {
 
     public int getMaxBotsPerPlayer() { return maxBotsPerPlayer; }
     public int getInventorySize() { return inventorySize; }
+    public InventoryMode getDefaultInventoryMode() { return defaultInventoryMode; }
+    public boolean isAllowPlayerInventoryModeSwitch() { return allowPlayerInventoryModeSwitch; }
     public boolean isInvulnerable() { return invulnerable; }
     public boolean isPreventOwnerDamage() { return preventOwnerDamage; }
     public boolean isDisableTrading() { return disableTrading; }

@@ -21,12 +21,15 @@ import java.util.List;
  */
 public class ControlGui implements InventoryHolder {
 
+    public static final int SLOT_STATUS = 4;
     public static final int SLOT_FOLLOW = 10;
     public static final int SLOT_PICKUP = 11;
     public static final int SLOT_STOP = 12;
     public static final int SLOT_BUILD_MANAGER = 13;
     public static final int SLOT_INVENTORY = 14;
+    public static final int SLOT_INV_MODE = 15;
     public static final int SLOT_MODE = 16;
+    public static final int SLOT_SELECT = 17;
     public static final int SLOT_POS1 = 18;
     public static final int SLOT_POS2 = 19;
     public static final int SLOT_MINE = 20;
@@ -36,15 +39,37 @@ public class ControlGui implements InventoryHolder {
     public static final int SLOT_RESUME = 24;
 
     private final BotInstance bot;
+    private final BotManager botManager;
     private final Inventory inventory;
 
     public ControlGui(Player viewer, BotInstance bot) {
+        this(viewer, bot, null);
+    }
+
+    public ControlGui(Player viewer, BotInstance bot, BotManager botManager) {
         this.bot = bot;
-        this.inventory = Bukkit.createInventory(this, 27, Component.text("聰明的村名 - 控制面板"));
+        this.botManager = botManager;
+        this.inventory = Bukkit.createInventory(this, 27, Component.text("聰明的村名 - " + bot.getShortLabel()));
         populateItems(viewer);
     }
 
     private void populateItems(Player viewer) {
+        String invModeName = (botManager != null)
+                ? botManager.getEffectiveInventoryMode(bot.getOwnerUuid()).getDisplayName()
+                : "預設";
+        boolean isSelected = (botManager != null) && botManager.isSelectedBot(bot);
+
+        inventory.setItem(SLOT_STATUS, buildButton(
+                Material.NAME_TAG,
+                "隨從：" + bot.getShortLabel(),
+                NamedTextColor.GOLD,
+                List.of(
+                        "狀態：" + bot.getStatusText(),
+                        "模式：" + bot.getMode().getDisplayName(),
+                        "背包：" + invModeName,
+                        isSelected ? "目前是指令預設控制目標" : "可用 /avillager select " + bot.getBotNumber() + " 設為預設目標"
+                )
+        ));
         inventory.setItem(SLOT_FOLLOW, buildButton(
                 Material.LEAD,
                 "跟隨護衛",
@@ -82,7 +107,24 @@ public class ControlGui implements InventoryHolder {
                 Material.CHEST,
                 "開啟隨從背包",
                 NamedTextColor.AQUA,
-                List.of("27 格專屬持久化背包", "僅擁有者與管理員可開啟")
+                List.of("目前模式：" + invModeName, "僅擁有者與管理員可開啟")
+        ));
+
+        if (botManager == null || botManager.getConfig().isAllowPlayerInventoryModeSwitch()
+                || viewer.hasPermission(BotManager.ADMIN_PERMISSION)) {
+            inventory.setItem(SLOT_INV_MODE, buildButton(
+                    Material.ENDER_CHEST,
+                    "切換背包模式",
+                    NamedTextColor.AQUA,
+                    List.of("目前：" + invModeName, "點擊循環：共用背包 → 與玩家共用 → 獨立背包")
+            ));
+        }
+
+        inventory.setItem(SLOT_SELECT, buildButton(
+                Material.COMPASS,
+                isSelected ? "已是指令預設目標" : "設為指令預設目標",
+                isSelected ? NamedTextColor.GREEN : NamedTextColor.YELLOW,
+                List.of("下指令時會優先控制這隻 " + bot.getShortLabel(), "也可用 /avillager select " + bot.getBotNumber())
         ));
 
         if (viewer.hasPermission(BotManager.ADMIN_PERMISSION)) {
@@ -171,6 +213,10 @@ public class ControlGui implements InventoryHolder {
     }
 
     public static void open(Player player, BotInstance bot) {
-        player.openInventory(new ControlGui(player, bot).getInventory());
+        open(player, bot, null);
+    }
+
+    public static void open(Player player, BotInstance bot, BotManager botManager) {
+        player.openInventory(new ControlGui(player, bot, botManager).getInventory());
     }
 }

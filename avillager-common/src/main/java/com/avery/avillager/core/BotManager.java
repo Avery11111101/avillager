@@ -1,6 +1,7 @@
 package com.avery.avillager.core;
 
 import com.avery.avillager.api.BotMode;
+import com.avery.avillager.api.InventoryMode;
 import com.avery.avillager.api.VersionAdapter;
 import com.avery.avillager.compat.CoreProtectBridge;
 import com.avery.avillager.compat.RegionProtectionBridge;
@@ -9,6 +10,7 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
+import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.Sound;
 import org.bukkit.SoundCategory;
@@ -45,6 +47,9 @@ public class BotManager {
 
     private final Map<UUID, BotInstance> botsById = new HashMap<>();
     private final Map<UUID, List<UUID>> botsByOwner = new HashMap<>();
+    private final Map<UUID, UUID> selectedBotByOwner = new HashMap<>();
+    private final Map<UUID, ItemStack[]> sharedInventoriesByOwner = new HashMap<>();
+    private final Map<UUID, InventoryMode> inventoryModeByOwner = new HashMap<>();
     private int tickCounter = 0;
 
     public BotManager(JavaPlugin plugin, PluginConfig config, VersionAdapter adapter) {
@@ -87,8 +92,183 @@ public class BotManager {
     }
 
     public BotInstance getPrimaryBot(UUID ownerUuid) {
+        UUID selectedId = selectedBotByOwner.get(ownerUuid);
+        if (selectedId != null) {
+            BotInstance selected = botsById.get(selectedId);
+            if (selected != null && selected.getOwnerUuid().equals(ownerUuid)) {
+                return selected;
+            }
+            selectedBotByOwner.remove(ownerUuid);
+        }
         List<BotInstance> list = getBotsByOwner(ownerUuid);
         return list.isEmpty() ? null : list.get(0);
+    }
+
+    public boolean isSelectedBot(BotInstance bot) {
+        if (bot == null) {
+            return false;
+        }
+        BotInstance primary = getPrimaryBot(bot.getOwnerUuid());
+        return primary != null && primary.getBotId().equals(bot.getBotId());
+    }
+
+    public void selectBot(UUID ownerUuid, BotInstance bot) {
+        if (ownerUuid == null || bot == null || !bot.getOwnerUuid().equals(ownerUuid)) {
+            return;
+        }
+        selectedBotByOwner.put(ownerUuid, bot.getBotId());
+        saveAll();
+    }
+
+    /**
+     * 依編號（如 2、#2、@2）或自訂名稱搜尋玩家名下的隨從。
+     */
+    public BotInstance resolveBotTarget(UUID ownerUuid, String selector) {
+        if (selector == null || selector.isBlank()) {
+            return null;
+        }
+        String trimmed = selector.trim();
+        if (trimmed.startsWith("@") || trimmed.startsWith("#")) {
+            trimmed = trimmed.substring(1).trim();
+        }
+        List<BotInstance> list = getBotsByOwner(ownerUuid);
+        // 先嘗試以編號比對
+        try {
+            int number = Integer.parseInt(trimmed);
+            for (BotInstance bot : list) {
+                if (bot.getBotNumber() == number) {
+                    return bot;
+                }
+            }
+        } catch (NumberFormatException ignored) {
+            // 改以名稱比對
+        }
+        for (BotInstance bot : list) {
+            if (bot.getNickname() != null && bot.getNickname().equalsIgnoreCase(trimmed)) {
+                return bot;
+            }
+        }
+        return null;
+    }
+
+    public int getNextBotNumber(UUID ownerUuid) {
+        int max = 0;
+        for (BotInstance bot : getBotsByOwner(ownerUuid)) {
+            if (bot.getBotNumber() > max) {
+                max = bot.getBotNumber();
+            }
+        }
+        return max + 1;
+    }
+
+    public void renameBot(BotInstance bot, String nickname) {
+        if (bot == null) {
+            return;
+        }
+        bot.setNickname(nickname);
+        updateVillagerDisplayName(bot);
+        saveAll();
+    }
+
+    public void updateVillagerDisplayName(BotInstance bot) {
+        Villager villager = bot.getEntity();
+        if (villager == null) {
+            return;
+        }
+        String ownerName = Optional.ofNullable(Bukkit.getOfflinePlayer(bot.getOwnerUuid()).getName()).orElse("玩家");
+        villager.customName(Component.text(bot.formatDisplayLabel(ownerName), NamedTextColor.GOLD));
+        villager.setCustomNameVisible(true);
+    }
+
+    public InventoryMode getEffectiveInventoryMode(UUID ownerUuid) {
+        return inventoryModeByOwner.getOrDefault(ownerUuid, config.getDefaultInventoryMode());
+    }
+
+    public void setPlayerInventoryMode(UUID ownerUuid, InventoryMode mode) {
+        if (ownerUuid == null || mode == null) {
+            return;
+        }
+        inventoryModeByOwner.put(ownerUuid, mode);
+        saveAll();
+    }
+
+    public ItemStack[] getSharedInventory(UUID ownerUuid) {
+        return sharedInventoriesByOwner.computeIfAbsent(ownerUuid, k -> new ItemStack[config.getInventorySize()]);
+    }
+
+    /**
+     * 依目前背包模式取得隨從實際操作的背包陣列：
+     * - SHARED：同一玩家共用的虛擬背包池
+     * - INDEPENDENT：該隨從獨立的虛擬背包
+     * - PLAYER：直接回傳擁有者本體背包 storage contents（若離線則回傳快取）
+     */
+    public ItemStack[] getEffectiveInventory(BotInstance bot) {
+        InventoryMode mode = getEffectiveInventoryMode(bot.getOwnerUuid());
+        return switch (mode) {
+            case SHARED -> getSharedInventory(bot.getOwnerUuid());
+            case INDEPENDENT -> bot.getInventoryContents();
+            case PLAYER -> {
+                Player owner = Bukkit.getPlayer(bot.getOwnerUuid());
+                if (owner != null && owner.isOnline()) {
+                    yield owner.getInventory().getStorageContents();
+                }
+                yield getSharedInventory(bot.getOwnerUuid());
+            }
+        };
+    }
+
+    /**
+     * 將修改後的背包陣列寫回對應儲存體（PLAYER 模式會即時寫回玩家本體背包）。
+     */
+    public void commitEffectiveInventory(BotInstance bot, ItemStack[] contents) {
+        InventoryMode mode = getEffectiveInventoryMode(bot.getOwnerUuid());
+        switch (mode) {
+            case SHARED -> {
+                ItemStack[] normalized = normalizeArray(contents, config.getInventorySize());
+                sharedInventoriesByOwner.put(bot.getOwnerUuid(), normalized);
+                syncOpenInventoryViews(bot);
+            }
+            case INDEPENDENT -> {
+                bot.setInventoryContents(contents, config.getInventorySize());
+                syncOpenInventoryViews(bot);
+            }
+            case PLAYER -> {
+                Player owner = Bukkit.getPlayer(bot.getOwnerUuid());
+                if (owner != null && owner.isOnline()) {
+                    owner.getInventory().setStorageContents(contents);
+                } else {
+                    sharedInventoriesByOwner.put(bot.getOwnerUuid(), normalizeArray(contents, config.getInventorySize()));
+                }
+            }
+        }
+    }
+
+    public ItemStack addItemToBot(BotInstance bot, ItemStack toAdd) {
+        ItemStack[] inv = getEffectiveInventory(bot);
+        ItemStack leftover = InventoryHelper.addItem(inv, toAdd);
+        commitEffectiveInventory(bot, inv);
+        return leftover;
+    }
+
+    public boolean consumeMaterialFromBot(BotInstance bot, Material material) {
+        ItemStack[] inv = getEffectiveInventory(bot);
+        boolean ok = InventoryHelper.consumeOne(inv, material);
+        if (ok) {
+            commitEffectiveInventory(bot, inv);
+        }
+        return ok;
+    }
+
+    public boolean hasSpaceInBot(BotInstance bot, ItemStack sample) {
+        return InventoryHelper.hasSpaceFor(getEffectiveInventory(bot), sample);
+    }
+
+    private ItemStack[] normalizeArray(ItemStack[] contents, int expectedSize) {
+        ItemStack[] normalized = new ItemStack[expectedSize];
+        if (contents != null) {
+            System.arraycopy(contents, 0, normalized, 0, Math.min(contents.length, expectedSize));
+        }
+        return normalized;
     }
 
     public BotInstance getBotById(UUID botId) {
@@ -126,6 +306,8 @@ public class BotManager {
 
         Location spawnLoc = owner.getLocation();
         UUID botId = UUID.randomUUID();
+        int botNumber = getNextBotNumber(owner.getUniqueId());
+        BotInstance bot = new BotInstance(botId, owner.getUniqueId(), botNumber, null, null, effectiveMode, config.getInventorySize());
         Villager villager = spawnLoc.getWorld().spawn(spawnLoc, Villager.class, v -> {
             adapter.setupBotEntity(
                     v,
@@ -136,14 +318,13 @@ public class BotManager {
                     botIdKey,
                     ownerKey
             );
-            String label = owner.getName() + " 的聰明村民"
-                    + (effectiveMode == BotMode.CREATIVE ? " [創造]" : "");
-            v.customName(Component.text(label, NamedTextColor.GOLD));
+            v.customName(Component.text(bot.formatDisplayLabel(owner.getName()), NamedTextColor.GOLD));
             v.setCustomNameVisible(true);
         });
 
-        BotInstance bot = new BotInstance(botId, owner.getUniqueId(), villager.getUniqueId(), effectiveMode, config.getInventorySize());
+        bot.setEntityUuid(villager.getUniqueId());
         registerBot(bot);
+        selectedBotByOwner.put(owner.getUniqueId(), botId);
         saveAll();
         return bot;
     }
@@ -173,16 +354,9 @@ public class BotManager {
 
     public void updateBotMode(BotInstance bot, BotMode newMode, Player actor) {
         bot.setMode(newMode);
-        Villager villager = bot.getEntity();
-        if (villager != null) {
-            String ownerName = Optional.ofNullable(Bukkit.getOfflinePlayer(bot.getOwnerUuid()).getName()).orElse("玩家");
-            String label = ownerName + " 的聰明村民"
-                    + (newMode == BotMode.CREATIVE ? " [創造]" : "");
-            villager.customName(Component.text(label, NamedTextColor.GOLD));
-            villager.setCustomNameVisible(true);
-        }
+        updateVillagerDisplayName(bot);
         saveAll();
-        actor.sendMessage(Component.text("已切換隨從模式為：" + newMode.getDisplayName(), NamedTextColor.GREEN));
+        actor.sendMessage(Component.text("已切換隨從 " + bot.getShortLabel() + " 模式為：" + newMode.getDisplayName(), NamedTextColor.GREEN));
     }
 
     public void tickAll() {
@@ -220,10 +394,10 @@ public class BotManager {
             if (stack.getType().isAir() || stack.getAmount() <= 0) {
                 continue;
             }
-            if (!InventoryHelper.hasSpaceFor(bot.getInventoryContents(), stack)) {
+            if (!hasSpaceInBot(bot, stack)) {
                 continue;
             }
-            ItemStack leftover = InventoryHelper.addItem(bot.getInventoryContents(), stack);
+            ItemStack leftover = addItemToBot(bot, stack);
             if (leftover == null || leftover.getAmount() <= 0) {
                 item.remove();
                 changed = true;
@@ -234,19 +408,29 @@ public class BotManager {
         }
         if (changed) {
             villager.getWorld().playSound(villager.getLocation(), Sound.ENTITY_ITEM_PICKUP, SoundCategory.NEUTRAL, 0.7f, 1.2f);
-            syncOpenInventoryViews(bot);
             saveAll();
         }
     }
 
     /**
-     * 若有玩家正開著該隨從的背包介面，立即同步內容避免關閉時覆蓋掉剛剛吸收或消耗的物品。
+     * 若有玩家正開著該隨從（或共用背包池）的背包介面，立即同步內容避免關閉時覆蓋掉剛剛吸收或消耗的物品。
      */
     public void syncOpenInventoryViews(BotInstance bot) {
+        InventoryMode mode = getEffectiveInventoryMode(bot.getOwnerUuid());
+        if (mode == InventoryMode.PLAYER) {
+            return;
+        }
+        ItemStack[] live = getEffectiveInventory(bot);
         for (Player online : Bukkit.getOnlinePlayers()) {
             InventoryHolder holder = online.getOpenInventory().getTopInventory().getHolder();
-            if (holder instanceof BotInventoryGui invGui && invGui.getBot().getBotId().equals(bot.getBotId())) {
-                InventoryHelper.syncToOpenInventory(online.getOpenInventory().getTopInventory(), bot.getInventoryContents());
+            if (holder instanceof BotInventoryGui invGui) {
+                boolean sameBot = invGui.getBot().getBotId().equals(bot.getBotId());
+                boolean sameSharedPool = (mode == InventoryMode.SHARED)
+                        && invGui.isShared()
+                        && invGui.getBot().getOwnerUuid().equals(bot.getOwnerUuid());
+                if (sameBot || sameSharedPool) {
+                    InventoryHelper.syncToOpenInventory(online.getOpenInventory().getTopInventory(), live);
+                }
             }
         }
     }
@@ -274,11 +458,31 @@ public class BotManager {
         for (BotInstance bot : botsById.values()) {
             String path = "bots." + bot.getBotId();
             yaml.set(path + ".owner", bot.getOwnerUuid().toString());
+            yaml.set(path + ".number", bot.getBotNumber());
+            if (bot.getNickname() != null) {
+                yaml.set(path + ".nickname", bot.getNickname());
+            }
             if (bot.getEntityUuid() != null) {
                 yaml.set(path + ".entity", bot.getEntityUuid().toString());
             }
             yaml.set(path + ".mode", bot.getMode().name());
             yaml.set(path + ".inventory", Arrays.asList(bot.getInventoryContents()));
+        }
+        Set<UUID> allOwners = new HashSet<>();
+        allOwners.addAll(sharedInventoriesByOwner.keySet());
+        allOwners.addAll(inventoryModeByOwner.keySet());
+        allOwners.addAll(selectedBotByOwner.keySet());
+        for (UUID ownerUuid : allOwners) {
+            String path = "players." + ownerUuid;
+            if (inventoryModeByOwner.containsKey(ownerUuid)) {
+                yaml.set(path + ".inventory-mode", inventoryModeByOwner.get(ownerUuid).name());
+            }
+            if (selectedBotByOwner.containsKey(ownerUuid)) {
+                yaml.set(path + ".selected-bot", selectedBotByOwner.get(ownerUuid).toString());
+            }
+            if (sharedInventoriesByOwner.containsKey(ownerUuid)) {
+                yaml.set(path + ".shared-inventory", Arrays.asList(sharedInventoriesByOwner.get(ownerUuid)));
+            }
         }
         try {
             yaml.save(dataFile);
@@ -291,41 +495,74 @@ public class BotManager {
     public void loadAll() {
         botsById.clear();
         botsByOwner.clear();
+        selectedBotByOwner.clear();
+        sharedInventoriesByOwner.clear();
+        inventoryModeByOwner.clear();
         if (!dataFile.exists()) {
             return;
         }
         YamlConfiguration yaml = YamlConfiguration.loadConfiguration(dataFile);
         ConfigurationSection section = yaml.getConfigurationSection("bots");
-        if (section == null) {
-            return;
-        }
-        for (String key : section.getKeys(false)) {
-            try {
-                UUID botId = UUID.fromString(key);
-                String ownerStr = section.getString(key + ".owner");
-                if (ownerStr == null) {
-                    continue;
-                }
-                UUID ownerUuid = UUID.fromString(ownerStr);
-                String entityStr = section.getString(key + ".entity");
-                UUID entityUuid = (entityStr != null) ? UUID.fromString(entityStr) : null;
-                BotMode mode = BotMode.fromString(section.getString(key + ".mode", "SURVIVAL"));
-
-                BotInstance bot = new BotInstance(botId, ownerUuid, entityUuid, mode, config.getInventorySize());
-                List<?> rawInv = section.getList(key + ".inventory");
-                if (rawInv != null) {
-                    ItemStack[] items = new ItemStack[config.getInventorySize()];
-                    for (int i = 0; i < Math.min(rawInv.size(), items.length); i++) {
-                        Object obj = rawInv.get(i);
-                        if (obj instanceof ItemStack stack) {
-                            items[i] = stack;
-                        }
+        if (section != null) {
+            for (String key : section.getKeys(false)) {
+                try {
+                    UUID botId = UUID.fromString(key);
+                    String ownerStr = section.getString(key + ".owner");
+                    if (ownerStr == null) {
+                        continue;
                     }
-                    bot.setInventoryContents(items, config.getInventorySize());
+                    UUID ownerUuid = UUID.fromString(ownerStr);
+                    int number = section.getInt(key + ".number", getNextBotNumber(ownerUuid));
+                    String nickname = section.getString(key + ".nickname", null);
+                    String entityStr = section.getString(key + ".entity");
+                    UUID entityUuid = (entityStr != null) ? UUID.fromString(entityStr) : null;
+                    BotMode mode = BotMode.fromString(section.getString(key + ".mode", "SURVIVAL"));
+
+                    BotInstance bot = new BotInstance(botId, ownerUuid, number, nickname, entityUuid, mode, config.getInventorySize());
+                    List<?> rawInv = section.getList(key + ".inventory");
+                    if (rawInv != null) {
+                        ItemStack[] items = new ItemStack[config.getInventorySize()];
+                        for (int i = 0; i < Math.min(rawInv.size(), items.length); i++) {
+                            Object obj = rawInv.get(i);
+                            if (obj instanceof ItemStack stack) {
+                                items[i] = stack;
+                            }
+                        }
+                        bot.setInventoryContents(items, config.getInventorySize());
+                    }
+                    registerBot(bot);
+                } catch (IllegalArgumentException ex) {
+                    plugin.getLogger().warning("跳過無效的隨從紀錄：" + key);
                 }
-                registerBot(bot);
-            } catch (IllegalArgumentException ex) {
-                plugin.getLogger().warning("跳過無效的隨從紀錄：" + key);
+            }
+        }
+        ConfigurationSection playersSection = yaml.getConfigurationSection("players");
+        if (playersSection != null) {
+            for (String key : playersSection.getKeys(false)) {
+                try {
+                    UUID ownerUuid = UUID.fromString(key);
+                    String modeStr = playersSection.getString(key + ".inventory-mode");
+                    if (modeStr != null) {
+                        inventoryModeByOwner.put(ownerUuid, InventoryMode.fromString(modeStr));
+                    }
+                    String selectedStr = playersSection.getString(key + ".selected-bot");
+                    if (selectedStr != null) {
+                        selectedBotByOwner.put(ownerUuid, UUID.fromString(selectedStr));
+                    }
+                    List<?> rawShared = playersSection.getList(key + ".shared-inventory");
+                    if (rawShared != null) {
+                        ItemStack[] items = new ItemStack[config.getInventorySize()];
+                        for (int i = 0; i < Math.min(rawShared.size(), items.length); i++) {
+                            Object obj = rawShared.get(i);
+                            if (obj instanceof ItemStack stack) {
+                                items[i] = stack;
+                            }
+                        }
+                        sharedInventoriesByOwner.put(ownerUuid, items);
+                    }
+                } catch (IllegalArgumentException ex) {
+                    plugin.getLogger().warning("跳過無效的玩家背包紀錄：" + key);
+                }
             }
         }
         plugin.getLogger().info("已載入 " + botsById.size() + " 筆隨從資料。");
@@ -338,6 +575,10 @@ public class BotManager {
 
     private void unregisterBot(BotInstance bot) {
         botsById.remove(bot.getBotId());
+        UUID selected = selectedBotByOwner.get(bot.getOwnerUuid());
+        if (bot.getBotId().equals(selected)) {
+            selectedBotByOwner.remove(bot.getOwnerUuid());
+        }
         List<UUID> list = botsByOwner.get(bot.getOwnerUuid());
         if (list != null) {
             list.remove(bot.getBotId());

@@ -10,6 +10,7 @@ import com.avery.avillager.ai.CommandParser;
 import com.avery.avillager.ai.DiscordBlueprintService;
 import com.avery.avillager.ai.PromptExporter;
 import com.avery.avillager.api.BotMode;
+import com.avery.avillager.api.InventoryMode;
 import com.avery.avillager.core.BlockRegion;
 import com.avery.avillager.core.BotInstance;
 import com.avery.avillager.core.BotManager;
@@ -44,7 +45,8 @@ import java.util.Locale;
 public class AvillagerCommand implements CommandExecutor, TabCompleter {
 
     private static final List<String> SUBCOMMANDS = Arrays.asList(
-            "summon", "gui", "build", "inv", "follow", "pickup", "stop", "resume", "pos1", "pos2",
+            "summon", "list", "select", "rename", "gui", "build", "inv", "invmode",
+            "follow", "pickup", "stop", "resume", "pos1", "pos2",
             "mine", "fill", "house", "prompt", "dc", "run", "dismiss", "mode", "reload"
     );
 
@@ -84,6 +86,19 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
             return true;
         }
 
+        // 支援在指令參數末尾加上 @編號 / @名稱 來指定目標村民
+        BotInstance explicitTarget = null;
+        String[] effectiveArgs = args;
+        if (args.length >= 2 && args[args.length - 1].startsWith("@")) {
+            explicitTarget = botManager.resolveBotTarget(player.getUniqueId(), args[args.length - 1]);
+            if (explicitTarget == null) {
+                player.sendMessage(Component.text("找不到指定的隨從：" + args[args.length - 1], NamedTextColor.RED));
+                return true;
+            }
+            effectiveArgs = Arrays.copyOf(args, args.length - 1);
+        }
+        args = effectiveArgs;
+
         switch (sub) {
             case "summon" -> {
                 BotMode mode = (args.length >= 2) ? BotMode.fromString(args[1]) : BotMode.SURVIVAL;
@@ -91,52 +106,93 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                 if (bot != null) {
                     bot.setTask(new FollowAction(botManager.getConfig()));
                     player.sendMessage(Component.text(
-                            "已召喚聰明的村名（" + bot.getMode().getDisplayName() + "），右鍵或輸入 /" + label + " gui 開啟面板。",
+                            "已召喚聰明的村名 " + bot.getShortLabel() + "（" + bot.getMode().getDisplayName()
+                                    + "，背包：" + botManager.getEffectiveInventoryMode(player.getUniqueId()).getDisplayName()
+                                    + "），已設為預設控制目標。",
                             NamedTextColor.GREEN
                     ));
                 }
             }
+            case "list" -> handleList(player);
+            case "select" -> {
+                if (args.length < 2) {
+                    player.sendMessage(Component.text("用法：/" + label + " select <編號|名稱>", NamedTextColor.YELLOW));
+                    return true;
+                }
+                BotInstance target = botManager.resolveBotTarget(player.getUniqueId(), args[1]);
+                if (target == null) {
+                    player.sendMessage(Component.text("找不到編號或名稱為「" + args[1] + "」的隨從。", NamedTextColor.RED));
+                    return true;
+                }
+                botManager.selectBot(player.getUniqueId(), target);
+                player.sendMessage(Component.text("已切換預設控制隨從為：" + target.getShortLabel(), NamedTextColor.GREEN));
+            }
+            case "rename" -> {
+                BotInstance bot = requireBot(player, explicitTarget);
+                if (bot == null) {
+                    return true;
+                }
+                if (args.length < 2) {
+                    player.sendMessage(Component.text("用法：/" + label + " rename <名稱> [@編號]", NamedTextColor.YELLOW));
+                    return true;
+                }
+                String newName = String.join(" ", Arrays.copyOfRange(args, 1, args.length));
+                botManager.renameBot(bot, newName);
+                player.sendMessage(Component.text("已將隨從 #" + bot.getBotNumber() + " 重新命名為：" + bot.getShortLabel(), NamedTextColor.GREEN));
+            }
+            case "invmode" -> {
+                if (!botManager.getConfig().isAllowPlayerInventoryModeSwitch()
+                        && !player.hasPermission(BotManager.ADMIN_PERMISSION)) {
+                    player.sendMessage(Component.text("伺服器已關閉玩家自行切換背包模式。", NamedTextColor.RED));
+                    return true;
+                }
+                InventoryMode nextMode = (args.length >= 2)
+                        ? InventoryMode.fromString(args[1])
+                        : botManager.getEffectiveInventoryMode(player.getUniqueId()).next();
+                botManager.setPlayerInventoryMode(player.getUniqueId(), nextMode);
+                player.sendMessage(Component.text("已切換背包模式為：" + nextMode.getDisplayName(), NamedTextColor.AQUA));
+            }
             case "gui" -> {
-                BotInstance bot = requireBot(player);
+                BotInstance bot = requireBot(player, explicitTarget);
                 if (bot != null) {
-                    ControlGui.open(player, bot);
+                    ControlGui.open(player, bot, botManager);
                 }
             }
             case "build" -> {
-                BotInstance bot = requireBot(player);
+                BotInstance bot = requireBot(player, explicitTarget);
                 if (bot != null) {
-                    BuildManagerGui.open(player, bot);
+                    BuildManagerGui.open(player, bot, botManager);
                 }
             }
             case "inv" -> {
-                BotInstance bot = requireBot(player);
+                BotInstance bot = requireBot(player, explicitTarget);
                 if (bot != null) {
-                    BotInventoryGui.open(player, bot, botManager.getConfig().getInventorySize());
+                    BotInventoryGui.open(player, bot, botManager, botManager.getConfig().getInventorySize());
                 }
             }
             case "follow" -> {
-                BotInstance bot = requireBot(player);
+                BotInstance bot = requireBot(player, explicitTarget);
                 if (bot != null) {
                     bot.setTask(new FollowAction(botManager.getConfig()));
-                    player.sendMessage(Component.text("隨從已切換為跟隨護衛模式（建築進度已保留）。", NamedTextColor.GREEN));
+                    player.sendMessage(Component.text("隨從 " + bot.getShortLabel() + " 已切換為跟隨護衛模式（建築進度已保留）。", NamedTextColor.GREEN));
                 }
             }
             case "pickup" -> {
-                BotInstance bot = requireBot(player);
+                BotInstance bot = requireBot(player, explicitTarget);
                 if (bot != null) {
                     bot.setTask(new PickupAction(botManager.getConfig(), botManager));
-                    player.sendMessage(Component.text("隨從已切換為撿掉落物模式（建築進度已保留）。", NamedTextColor.AQUA));
+                    player.sendMessage(Component.text("隨從 " + bot.getShortLabel() + " 已切換為撿掉落物模式（建築進度已保留）。", NamedTextColor.AQUA));
                 }
             }
             case "stop" -> {
-                BotInstance bot = requireBot(player);
+                BotInstance bot = requireBot(player, explicitTarget);
                 if (bot != null) {
                     bot.setTask(null);
-                    player.sendMessage(Component.text("隨從已停止並待命。", NamedTextColor.YELLOW));
+                    player.sendMessage(Component.text("隨從 " + bot.getShortLabel() + " 已停止並待命。", NamedTextColor.YELLOW));
                 }
             }
             case "resume" -> {
-                BotInstance bot = requireBot(player);
+                BotInstance bot = requireBot(player, explicitTarget);
                 if (bot != null) {
                     BuildJob job = bot.getBuildJob();
                     if (job != null && !job.isCompleted()) {
@@ -251,11 +307,26 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                 executeParsedCommand(player, bot, parsed, label);
             }
             case "dismiss" -> {
-                BotInstance bot = requireBot(player);
-                if (bot != null) {
-                    botManager.dismissBot(bot);
-                    player.sendMessage(Component.text("已收回你的聰明村民。", NamedTextColor.GRAY));
+                if (args.length >= 2 && args[1].equalsIgnoreCase("all")) {
+                    List<BotInstance> all = new ArrayList<>(botManager.getBotsByOwner(player.getUniqueId()));
+                    for (BotInstance b : all) {
+                        botManager.dismissBot(b);
+                    }
+                    player.sendMessage(Component.text("已收回你的全部聰明村民（共 " + all.size() + " 隻）。", NamedTextColor.GRAY));
+                    return true;
                 }
+                BotInstance bot = (args.length >= 2)
+                        ? botManager.resolveBotTarget(player.getUniqueId(), args[1])
+                        : requireBot(player, explicitTarget);
+                if (bot == null) {
+                    if (args.length >= 2) {
+                        player.sendMessage(Component.text("找不到編號或名稱為「" + args[1] + "」的隨從。", NamedTextColor.RED));
+                    }
+                    return true;
+                }
+                String shortLabel = bot.getShortLabel();
+                botManager.dismissBot(bot);
+                player.sendMessage(Component.text("已收回聰明村民 " + shortLabel + "。", NamedTextColor.GRAY));
             }
             case "mode" -> {
                 if (!player.hasPermission(BotManager.ADMIN_PERMISSION)) {
@@ -397,7 +468,44 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
         ));
     }
 
+    private void handleList(Player player) {
+        List<BotInstance> bots = botManager.getBotsByOwner(player.getUniqueId());
+        if (bots.isEmpty()) {
+            player.sendMessage(Component.text("你尚未召喚任何聰明村民。", NamedTextColor.YELLOW));
+            return;
+        }
+        InventoryMode invMode = botManager.getEffectiveInventoryMode(player.getUniqueId());
+        player.sendMessage(Component.text(
+                "=== 你的聰明村民清單（" + bots.size() + " 隻｜背包：" + invMode.getDisplayName() + "）===",
+                NamedTextColor.GOLD
+        ));
+        for (BotInstance bot : bots) {
+            boolean selected = botManager.isSelectedBot(bot);
+            String prefix = selected ? "★ " : "  ";
+            String posText;
+            if (bot.getEntity() != null) {
+                Location l = bot.getEntity().getLocation();
+                posText = "(" + l.getBlockX() + ", " + l.getBlockY() + ", " + l.getBlockZ() + ")";
+            } else {
+                posText = "未載入";
+            }
+            player.sendMessage(Component.text(
+                    prefix + bot.getShortLabel() + "｜" + bot.getMode().getDisplayName()
+                            + "｜" + bot.getStatusText() + "｜" + posText,
+                    selected ? NamedTextColor.GREEN : NamedTextColor.GRAY
+            ));
+        }
+        player.sendMessage(Component.text("提示：用 /avillager select <編號> 切換預設目標，或在指令尾端加 @編號 指定！", NamedTextColor.DARK_GRAY));
+    }
+
     private BotInstance requireBot(Player player) {
+        return requireBot(player, null);
+    }
+
+    private BotInstance requireBot(Player player, BotInstance explicitTarget) {
+        if (explicitTarget != null) {
+            return explicitTarget;
+        }
         BotInstance bot = botManager.getPrimaryBot(player.getUniqueId());
         if (bot == null) {
             player.sendMessage(Component.text("你尚未召喚任何聰明村民，請先輸入 /avillager summon。", NamedTextColor.YELLOW));
@@ -466,20 +574,17 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
     private void sendHelp(CommandSender sender, String label) {
         sender.sendMessage(Component.text("=== avillager（聰明的村名）指令 ===", NamedTextColor.GOLD));
         sender.sendMessage(Component.text("/" + label + " summon [survival|creative] - 召喚隨從", NamedTextColor.GRAY));
-        sender.sendMessage(Component.text("/" + label + " gui - 開啟控制介面", NamedTextColor.GRAY));
-        sender.sendMessage(Component.text("/" + label + " build - 開啟建築管理面板", NamedTextColor.GRAY));
-        sender.sendMessage(Component.text("/" + label + " inv - 開啟 27 格背包", NamedTextColor.GRAY));
-        sender.sendMessage(Component.text("/" + label + " follow - 跟隨並護衛玩家", NamedTextColor.GRAY));
-        sender.sendMessage(Component.text("/" + label + " pickup - 主動撿取周圍掉落物", NamedTextColor.GRAY));
-        sender.sendMessage(Component.text("/" + label + " stop / resume - 停止待命或繼續任務/建築", NamedTextColor.GRAY));
-        sender.sendMessage(Component.text("/" + label + " pos1 / pos2 [h... | <x> <y> <z>] - 設定選區端點（腳下/視線方塊/座標）", NamedTextColor.GRAY));
-        sender.sendMessage(Component.text("/" + label + " mine [方塊] - 挖掘選區內方塊", NamedTextColor.GRAY));
-        sender.sendMessage(Component.text("/" + label + " fill <方塊> - 填充選區", NamedTextColor.GRAY));
-        sender.sendMessage(Component.text("/" + label + " house [style] [w] [d] [h] [roof] [mat] - 蓋房範本", NamedTextColor.GRAY));
-        sender.sendMessage(Component.text("/" + label + " prompt - 產生 AI 一鍵複製提示詞", NamedTextColor.GRAY));
-        sender.sendMessage(Component.text("/" + label + " dc <upload|fetch> - 上傳或從 Discord 讀取 AI 藍圖", NamedTextColor.GRAY));
-        sender.sendMessage(Component.text("/" + label + " run <短指令> - 執行 AI 回覆短指令", NamedTextColor.GRAY));
-        sender.sendMessage(Component.text("/" + label + " dismiss - 收回隨從", NamedTextColor.GRAY));
+        sender.sendMessage(Component.text("/" + label + " list - 列出所有隨從與編號", NamedTextColor.GRAY));
+        sender.sendMessage(Component.text("/" + label + " select <編號|名稱> - 切換預設控制的隨從", NamedTextColor.GRAY));
+        sender.sendMessage(Component.text("/" + label + " rename <名稱> [@編號] - 幫隨從取名方便辨識", NamedTextColor.GRAY));
+        sender.sendMessage(Component.text("/" + label + " gui / build - 開啟控制介面或建築管理面板", NamedTextColor.GRAY));
+        sender.sendMessage(Component.text("/" + label + " inv - 開啟隨從背包（共用/獨立）", NamedTextColor.GRAY));
+        sender.sendMessage(Component.text("/" + label + " invmode <shared|player|independent> - 切換背包模式", NamedTextColor.GRAY));
+        sender.sendMessage(Component.text("/" + label + " follow / pickup / stop / resume - 跟隨/撿物/停止/繼續", NamedTextColor.GRAY));
+        sender.sendMessage(Component.text("/" + label + " pos1 / pos2 [h... | <x> <y> <z>] - 設定選區端點", NamedTextColor.GRAY));
+        sender.sendMessage(Component.text("/" + label + " mine [方塊] / fill <方塊> / house ... - 挖掘/填充/蓋房", NamedTextColor.GRAY));
+        sender.sendMessage(Component.text("/" + label + " prompt / dc <upload|fetch> / run <指令> - AI 與 Discord 藍圖", NamedTextColor.GRAY));
+        sender.sendMessage(Component.text("/" + label + " dismiss [編號|名稱|all] - 收回隨從（指令尾端可加 @編號）", NamedTextColor.GRAY));
         if (sender.hasPermission(BotManager.ADMIN_PERMISSION)) {
             sender.sendMessage(Component.text("/" + label + " mode <survival|creative> - 切換模式", NamedTextColor.LIGHT_PURPLE));
             sender.sendMessage(Component.text("/" + label + " reload - 重新載入設定", NamedTextColor.LIGHT_PURPLE));
@@ -550,6 +655,26 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
             completions.addAll(Arrays.asList("cottage", "flat"));
         } else if (args.length == 2 && args[0].equalsIgnoreCase("dc")) {
             completions.addAll(Arrays.asList("upload", "fetch"));
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("invmode")) {
+            completions.addAll(Arrays.asList("shared", "player", "independent"));
+        } else if (args.length == 2 && (args[0].equalsIgnoreCase("select") || args[0].equalsIgnoreCase("dismiss"))
+                && sender instanceof Player player) {
+            if (args[0].equalsIgnoreCase("dismiss")) {
+                completions.add("all");
+            }
+            for (BotInstance b : botManager.getBotsByOwner(player.getUniqueId())) {
+                completions.add(String.valueOf(b.getBotNumber()));
+                if (b.getNickname() != null) {
+                    completions.add(b.getNickname());
+                }
+            }
+        } else if (args.length >= 2 && args[args.length - 1].startsWith("@") && sender instanceof Player player) {
+            for (BotInstance b : botManager.getBotsByOwner(player.getUniqueId())) {
+                completions.add("@" + b.getBotNumber());
+                if (b.getNickname() != null) {
+                    completions.add("@" + b.getNickname());
+                }
+            }
         } else if (args.length == 2 && args[0].equalsIgnoreCase("run")) {
             completions.addAll(Arrays.asList("FOLLOW", "PICKUP", "STOP", "MINE", "FILL", "HOUSE"));
         }

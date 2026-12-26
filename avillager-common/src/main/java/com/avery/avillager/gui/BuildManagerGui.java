@@ -1,6 +1,7 @@
 package com.avery.avillager.gui;
 
 import com.avery.avillager.core.BotInstance;
+import com.avery.avillager.core.BotManager;
 import com.avery.avillager.core.BuildJob;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -34,11 +35,17 @@ public class BuildManagerGui implements InventoryHolder {
     public static final int SLOT_BACK = 26;
 
     private final BotInstance bot;
+    private final BotManager botManager;
     private final Inventory inventory;
 
     public BuildManagerGui(BotInstance bot) {
+        this(bot, null);
+    }
+
+    public BuildManagerGui(BotInstance bot, BotManager botManager) {
         this.bot = bot;
-        this.inventory = Bukkit.createInventory(this, 27, Component.text("聰明的村名 - 建築管理面板"));
+        this.botManager = botManager;
+        this.inventory = Bukkit.createInventory(this, 27, Component.text("聰明的村名 - 建築管理 (" + bot.getShortLabel() + ")"));
         populateItems();
     }
 
@@ -55,7 +62,10 @@ public class BuildManagerGui implements InventoryHolder {
         } else {
             String stateText = job.isCompleted() ? "已完成" : (job.isPaused() ? "已暫停（進度已保留）" : "施工中");
             World world = Bukkit.getWorld(job.getWorldUuid());
-            Map<Material, Integer> missing = job.calculateMissingMaterials(world, bot.getInventoryContents());
+            Map<Material, Integer> missing = job.calculateMissingMaterials(
+                    world,
+                    (botManager != null) ? botManager.getEffectiveInventory(bot) : bot.getInventoryContents()
+            );
             inventory.setItem(SLOT_STATUS, buildButton(
                     Material.BRICKS,
                     "目前建築：" + job.getLabel(),
@@ -143,6 +153,10 @@ public class BuildManagerGui implements InventoryHolder {
     }
 
     public static void open(Player player, BotInstance bot) {
-        player.openInventory(new BuildManagerGui(bot).getInventory());
+        open(player, bot, null);
+    }
+
+    public static void open(Player player, BotInstance bot, BotManager botManager) {
+        player.openInventory(new BuildManagerGui(bot, botManager).getInventory());
     }
 }
