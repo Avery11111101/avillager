@@ -228,8 +228,8 @@ public final class YamlAutoUpdater {
             } else {
                 if (span.startLine >= insertAt) {
                     span.startLine += delta;
-                }
-                if (span.endLine >= insertAt) {
+                    span.endLine += delta;
+                } else if (span.endLine > insertAt) {
                     span.endLine += delta;
                 }
             }
