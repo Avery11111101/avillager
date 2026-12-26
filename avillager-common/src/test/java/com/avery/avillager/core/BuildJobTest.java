@@ -77,4 +77,44 @@ class BuildJobTest {
         assertFalse(job.relocateOrigin(0, 64, 0));
         assertArrayEquals(new int[]{100, 70, 200}, job.getMinOrigin());
     }
+
+    @Test
+    void pickSpreadCandidateKeepsWorkersApart() {
+        BuildJob job = new BuildJob(
+                UUID.randomUUID(),
+                List.of(
+                        new HouseBlueprint.PlannedBlock(0, 64, 0, Material.OAK_PLANKS),
+                        new HouseBlueprint.PlannedBlock(1, 64, 0, Material.OAK_PLANKS),
+                        new HouseBlueprint.PlannedBlock(2, 64, 0, Material.OAK_PLANKS),
+                        new HouseBlueprint.PlannedBlock(5, 64, 0, Material.OAK_PLANKS),
+                        new HouseBlueprint.PlannedBlock(8, 64, 0, Material.OAK_PLANKS)
+                ),
+                "分散施工測試"
+        );
+        UUID bot1 = UUID.randomUUID();
+        UUID bot2 = UUID.randomUUID();
+        job.addWorker(bot1);
+        job.addWorker(bot2);
+
+        // bot1 先認領 (0, 64, 0)
+        assertTrue(job.claimIndex(0, bot1));
+
+        // bot2 站在 (1, 64, 0) 附近，但要求至少分散 4.5 格，應跳過 1、2 選到距離 5 的索引 3
+        int pickedForBot2 = job.pickSpreadCandidate(List.of(1, 2, 3, 4), bot2, 1.5, 0.5, 4.5);
+        assertEquals(3, pickedForBot2);
+    }
+
+    @Test
+    void pickSpreadCandidateFallsBackToFarthestBlockWhenSpaceIsSmall() {
+        BuildJob job = createSampleJob(); // x = 10, 11, 12
+        UUID bot1 = UUID.randomUUID();
+        UUID bot2 = UUID.randomUUID();
+        job.addWorker(bot1);
+        job.addWorker(bot2);
+
+        assertTrue(job.claimIndex(0, bot1)); // x = 10
+        // 候選只有 x=11, 12，都不足 4.5 格，應挑選最遠的 x=12（索引 2）
+        int picked = job.pickSpreadCandidate(List.of(1, 2), bot2, 10.5, 20.5, 4.5);
+        assertEquals(2, picked);
+    }
 }

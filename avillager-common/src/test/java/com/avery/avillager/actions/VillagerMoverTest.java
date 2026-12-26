@@ -37,4 +37,20 @@ class VillagerMoverTest {
         assertEquals(new VillagerMover.StepOffset(-1, 0), southFirst.get(1));
         assertEquals(4, southFirst.size());
     }
+
+    @Test
+    void shouldProactivelyPillarWhenTargetIsAboveAndNear() {
+        assertTrue(VillagerMover.shouldProactivelyPillar(2.0, 2.0, 4.5, 0));
+        assertFalse(VillagerMover.shouldProactivelyPillar(0.5, 2.0, 4.5, 0));
+        assertFalse(VillagerMover.shouldProactivelyPillar(2.0, 8.0, 4.5, 0));
+        assertFalse(VillagerMover.shouldProactivelyPillar(2.0, 2.0, 4.5, 1));
+    }
+
+    @Test
+    void isDropRequiringBridgeDetectsTwoBlockDrop() {
+        assertTrue(VillagerMover.isDropRequiringBridge(true, true));
+        assertFalse(VillagerMover.isDropRequiringBridge(true, false));
+        assertFalse(VillagerMover.isDropRequiringBridge(false, true));
+        assertFalse(VillagerMover.isDropRequiringBridge(false, false));
+    }
 }

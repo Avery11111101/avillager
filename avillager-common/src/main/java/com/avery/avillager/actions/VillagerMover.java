@@ -39,7 +39,9 @@ public final class VillagerMover {
     private static final double TARGET_CHANGE_DIST_SQ = 2.25;
     private static final double CLIMB_DY_THRESHOLD = 1.1;
     private static final int MAX_ACTIVE_SCAFFOLDS = 32;
+    private static final int MAX_ACTIVE_BUILD_SCAFFOLDS = 128;
     private static final int MAX_KEEP_COLUMN_HEIGHT = 12;
+    private static final double HIGH_FALL_GUARD_DEPTH = 2;
 
     private static final List<Material> PREFERRED_SCAFFOLDS = List.of(
             Material.DIRT,
@@ -67,6 +69,8 @@ public final class VillagerMover {
 
     private final Deque<ScaffoldBlock> placedScaffolds = new ArrayDeque<>();
     private final boolean allowFreeScaffold;
+    private final boolean keepScaffoldsUntilCleanup;
+    private final int maxActiveScaffolds;
 
     private Location lastPosition = null;
     private Location lastTarget = null;
@@ -78,7 +82,30 @@ public final class VillagerMover {
     private int repathCooldown = 0;
 
     public VillagerMover(boolean allowFreeScaffold) {
+        this(allowFreeScaffold, false);
+    }
+
+    public VillagerMover(boolean allowFreeScaffold, boolean keepScaffoldsUntilCleanup) {
         this.allowFreeScaffold = allowFreeScaffold;
+        this.keepScaffoldsUntilCleanup = keepScaffoldsUntilCleanup;
+        this.maxActiveScaffolds = keepScaffoldsUntilCleanup ? MAX_ACTIVE_BUILD_SCAFFOLDS : MAX_ACTIVE_SCAFFOLDS;
+    }
+
+    /**
+     * 判斷在高空施工時，目標位置位於上方且水平距離已經夠近時是否應主動墊高（不必等卡住）。
+     */
+    static boolean shouldProactivelyPillar(double dy, double horizDist, double reach, int scaffoldCooldown) {
+        if (scaffoldCooldown > 0) {
+            return false;
+        }
+        return dy > CLIMB_DY_THRESHOLD && horizDist <= reach + 1.5;
+    }
+
+    /**
+     * 判斷前方支撐方塊是否形成需要墊橋的高空落差（連續 {@code minDrop} 格以上可穿過）。
+     */
+    static boolean isDropRequiringBridge(boolean below1Passable, boolean below2Passable) {
+        return below1Passable && below2Passable;
     }
 
     /**
@@ -176,6 +203,25 @@ public final class VillagerMover {
             repathCooldown = 0;
         }
 
+        // 高空作業防摔：若腳下懸空且即將下墜，立刻在腳下補墊腳方塊並歸零摔落距離
+        if (keepScaffoldsUntilCleanup && ensureFootingSafety(bot, owner, villager, targetCenter, botManager, coreProtect, protection)) {
+            scaffoldCooldown = Math.max(scaffoldCooldown, 2);
+        }
+
+        // 高空施工目標在正上方附近時，主動墊腳爬升，不必等卡住繞圈
+        double dyToTarget = targetCenter.getY() - current.getY();
+        double horizToTarget = Math.hypot(targetCenter.getX() - current.getX(), targetCenter.getZ() - current.getZ());
+        if (keepScaffoldsUntilCleanup && shouldProactivelyPillar(dyToTarget, horizToTarget, reach, scaffoldCooldown)) {
+            if (tryPlaceScaffoldStep(bot, owner, villager, targetCenter, botManager, coreProtect, protection)) {
+                stuckTicks = 0;
+                noProgressTicks = 0;
+                scaffoldCooldown = SCAFFOLD_COOLDOWN_TICKS;
+                bestDistSq = villager.getLocation().distanceSquared(targetCenter);
+                lastPosition = villager.getLocation().clone();
+                return false;
+            }
+        }
+
         // 剛墊完腳時暫停導航數 tick，避免把隨從往旁邊拉下柱子
         if (pathfindPauseTicks <= 0 && repathCooldown <= 0) {
             BotNavigator.moveToward(villager, targetCenter, speed);
@@ -189,7 +235,9 @@ public final class VillagerMover {
         } else {
             stuckTicks = 0;
             lastPosition = current.clone();
-            cleanupFarScaffolds(bot, owner, botManager, coreProtect, protection, 4.5);
+            if (!keepScaffoldsUntilCleanup) {
+                cleanupFarScaffolds(bot, owner, botManager, coreProtect, protection, 4.5);
+            }
         }
 
         // 偵測是否在目標附近徘徊但實際沒有靠近（例如在高牆下繞圈）
@@ -223,7 +271,7 @@ public final class VillagerMover {
             CoreProtectBridge coreProtect,
             RegionProtectionBridge protection
     ) {
-        if (placedScaffolds.size() >= MAX_ACTIVE_SCAFFOLDS) {
+        if (placedScaffolds.size() >= maxActiveScaffolds) {
             cleanupOldestScaffold(bot, owner, botManager, coreProtect, protection);
         }
 
@@ -297,6 +345,70 @@ public final class VillagerMover {
     }
 
     /**
+     * 高空防摔保護：
+     * 1. 若隨從正懸空下墜（腳下 1 格為空氣/可穿透），立即在腳下放墊腳方塊接住並清除摔落距離。
+     * 2. 若朝目標方向前進的下一格有 2 格以上落差，提前在該處腳下放暫時橋面避免走下懸崖。
+     */
+    private boolean ensureFootingSafety(
+            BotInstance bot,
+            Player owner,
+            LivingEntity villager,
+            Location targetCenter,
+            BotManager botManager,
+            CoreProtectBridge coreProtect,
+            RegionProtectionBridge protection
+    ) {
+        World world = villager.getWorld();
+        Location loc = villager.getLocation();
+        int bx = loc.getBlockX();
+        int by = loc.getBlockY();
+        int bz = loc.getBlockZ();
+
+        // 1. 腳下懸空保護：防止從高處摔落
+        if (!villager.isOnGround() && villager.getVelocity().getY() < -0.05) {
+            Block below1 = world.getBlockAt(bx, by - 1, bz);
+            Block below2 = by - 2 >= world.getMinHeight() ? world.getBlockAt(bx, by - 2, bz) : null;
+            boolean hasDeepDrop = below2 != null && isDropRequiringBridge(below1.isPassable(), below2.isPassable());
+            if (hasDeepDrop && isReplaceable(below1) && canPlaceScaffold(owner, below1, protection)) {
+                if (placedScaffolds.size() >= maxActiveScaffolds) {
+                    cleanupOldestScaffold(bot, owner, botManager, coreProtect, protection);
+                }
+                if (placeScaffold(bot, owner, villager, below1, botManager, coreProtect)) {
+                    villager.setFallDistance(0f);
+                    liftVillagerOntoBlock(villager, bx, by, bz);
+                    return true;
+                }
+            }
+        }
+
+        // 2. 前方懸崖自動搭橋：避免走向高空目標時走出平台邊緣
+        double dx = targetCenter.getX() - loc.getX();
+        double dz = targetCenter.getZ() - loc.getZ();
+        double dy = targetCenter.getY() - loc.getY();
+        double horizLen = Math.hypot(dx, dz);
+        if (horizLen > 0.35 && dy >= -HIGH_FALL_GUARD_DEPTH) {
+            StepOffset primary = candidateStepOffsets(dx, dz).get(0);
+            int nx = bx + primary.dx();
+            int nz = bz + primary.dz();
+            Block aheadBelow1 = world.getBlockAt(nx, by - 1, nz);
+            Block aheadBelow2 = by - 2 >= world.getMinHeight() ? world.getBlockAt(nx, by - 2, nz) : null;
+            if (aheadBelow2 != null
+                    && isDropRequiringBridge(aheadBelow1.isPassable(), aheadBelow2.isPassable())
+                    && isReplaceable(aheadBelow1)
+                    && canPlaceScaffold(owner, aheadBelow1, protection)) {
+                if (placedScaffolds.size() >= maxActiveScaffolds) {
+                    cleanupOldestScaffold(bot, owner, botManager, coreProtect, protection);
+                }
+                if (placeScaffold(bot, owner, villager, aheadBelow1, botManager, coreProtect)) {
+                    villager.setFallDistance(0f);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
      * 將村民穩定抬升至剛墊好的方塊頂面中心，避免被實體方塊擠到旁邊或卡在方塊內。
      */
     private void liftVillagerOntoBlock(LivingEntity villager, int blockX, int standY, int blockZ) {
@@ -304,6 +416,7 @@ public final class VillagerMover {
         Location cur = villager.getLocation();
         Location standLoc = new Location(villager.getWorld(), blockX + 0.5, standY + 0.02, blockZ + 0.5, cur.getYaw(), cur.getPitch());
         villager.teleport(standLoc);
+        villager.setFallDistance(0f);
         villager.setVelocity(new Vector(0, 0, 0));
         pathfindPauseTicks = PILLAR_PATHFIND_PAUSE_TICKS;
         repathCooldown = PILLAR_PATHFIND_PAUSE_TICKS;
@@ -443,9 +556,28 @@ public final class VillagerMover {
             CoreProtectBridge coreProtect,
             RegionProtectionBridge protection
     ) {
-        ScaffoldBlock oldest = placedScaffolds.pollLast();
-        if (oldest != null) {
-            removeScaffoldBlock(bot, owner, oldest, botManager, coreProtect, protection);
+        LivingEntity villager = bot.getEntity();
+        Location vLoc = villager != null ? villager.getLocation() : null;
+        int vx = vLoc != null ? vLoc.getBlockX() : 0;
+        int vy = vLoc != null ? vLoc.getBlockY() : 0;
+        int vz = vLoc != null ? vLoc.getBlockZ() : 0;
+
+        Deque<ScaffoldBlock> keep = new ArrayDeque<>();
+        while (!placedScaffolds.isEmpty()) {
+            ScaffoldBlock candidate = placedScaffolds.pollLast();
+            boolean supportingBot = vLoc != null
+                    && vLoc.getWorld().getUID().equals(candidate.worldUuid())
+                    && candidate.x() == vx && candidate.z() == vz
+                    && candidate.y() < vy && (vy - candidate.y()) <= MAX_KEEP_COLUMN_HEIGHT;
+            if (supportingBot) {
+                keep.addFirst(candidate);
+                continue;
+            }
+            removeScaffoldBlock(bot, owner, candidate, botManager, coreProtect, protection);
+            break;
+        }
+        while (!keep.isEmpty()) {
+            placedScaffolds.addLast(keep.pollFirst());
         }
     }
 

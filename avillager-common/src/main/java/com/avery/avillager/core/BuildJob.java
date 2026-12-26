@@ -118,6 +118,98 @@ public class BuildJob {
         return holder != null && !holder.equals(botId);
     }
 
+    /**
+     * 取得目前由其他隨從認領中的方塊座標清單（用於協作分散施工）。
+     */
+    public List<HouseBlueprint.PlannedBlock> getOtherClaimedBlocks(UUID botId) {
+        List<HouseBlueprint.PlannedBlock> result = new ArrayList<>();
+        for (Map.Entry<Integer, UUID> entry : claimedByBot.entrySet()) {
+            UUID holder = entry.getValue();
+            int idx = entry.getKey();
+            if (holder != null && !holder.equals(botId) && idx >= 0 && idx < plan.size() && !isIndexResolved(idx)) {
+                result.add(plan.get(idx));
+            }
+        }
+        return result;
+    }
+
+    /**
+     * 計算候選方塊與其他隨從認領方塊的最小水平距離平方（XZ 平面）。
+     */
+    public static double minHorizontalDistSq(
+            HouseBlueprint.PlannedBlock candidate,
+            List<HouseBlueprint.PlannedBlock> others
+    ) {
+        if (others == null || others.isEmpty()) {
+            return Double.MAX_VALUE;
+        }
+        double minDistSq = Double.MAX_VALUE;
+        for (HouseBlueprint.PlannedBlock other : others) {
+            double dx = candidate.x() - other.x();
+            double dz = candidate.z() - other.z();
+            double d2 = dx * dx + dz * dz;
+            if (d2 < minDistSq) {
+                minDistSq = d2;
+            }
+        }
+        return minDistSq;
+    }
+
+    /**
+     * 從候選方塊索引中挑選最適合分散施工的一格：
+     * - 若無其他隨從認領方塊，回傳第一格以維持由下而上順序。
+     * - 優先挑選與所有其他隨從水平距離 {@code >= minSeparation} 且離自己最近的方塊。
+     * - 若候選區過小沒有滿足距離的格子，退而挑選與其他隨從最小距離最大（最分散）的方塊。
+     */
+    public int pickSpreadCandidate(
+            List<Integer> eligibleIndices,
+            UUID botId,
+            double botX,
+            double botZ,
+            double minSeparation
+    ) {
+        if (eligibleIndices == null || eligibleIndices.isEmpty()) {
+            return -1;
+        }
+        List<HouseBlueprint.PlannedBlock> others = getOtherClaimedBlocks(botId);
+        if (others.isEmpty()) {
+            return eligibleIndices.get(0);
+        }
+
+        double minSepSq = minSeparation * minSeparation;
+        int bestSeparatedIndex = -1;
+        double bestSeparatedDistToBotSq = Double.MAX_VALUE;
+
+        int bestFallbackIndex = -1;
+        double bestFallbackMinOtherDistSq = -1.0;
+        double bestFallbackDistToBotSq = Double.MAX_VALUE;
+
+        for (int idx : eligibleIndices) {
+            if (idx < 0 || idx >= plan.size()) {
+                continue;
+            }
+            HouseBlueprint.PlannedBlock candidate = plan.get(idx);
+            double minOtherDistSq = minHorizontalDistSq(candidate, others);
+            double dxBot = (candidate.x() + 0.5) - botX;
+            double dzBot = (candidate.z() + 0.5) - botZ;
+            double distToBotSq = dxBot * dxBot + dzBot * dzBot;
+
+            if (minOtherDistSq >= minSepSq) {
+                if (distToBotSq < bestSeparatedDistToBotSq) {
+                    bestSeparatedDistToBotSq = distToBotSq;
+                    bestSeparatedIndex = idx;
+                }
+            } else if (minOtherDistSq > bestFallbackMinOtherDistSq + 1e-6
+                    || (Math.abs(minOtherDistSq - bestFallbackMinOtherDistSq) <= 1e-6
+                    && distToBotSq < bestFallbackDistToBotSq)) {
+                bestFallbackMinOtherDistSq = minOtherDistSq;
+                bestFallbackDistToBotSq = distToBotSq;
+                bestFallbackIndex = idx;
+            }
+        }
+        return bestSeparatedIndex >= 0 ? bestSeparatedIndex : bestFallbackIndex;
+    }
+
     public boolean claimIndex(int blockIndex, UUID botId) {
         if (botId == null || blockIndex < 0 || blockIndex >= plan.size() || isIndexResolved(blockIndex)) {
             return false;

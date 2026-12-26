@@ -41,6 +41,8 @@ public class FillAction implements BotTask {
 
     private static final double PLACE_REACH = 4.5;
     private static final int SAVE_EVERY_BLOCKS = 8;
+    private static final double MIN_WORKER_SEPARATION = 4.5;
+    private static final int SPREAD_SCAN_LIMIT = 256;
 
     private final PluginConfig config;
     private final VersionAdapter adapter;
@@ -99,7 +101,7 @@ public class FillAction implements BotTask {
         this.adapter = adapter;
         this.botManager = botManager;
         this.job = job;
-        this.mover = new VillagerMover(config.isAllowFreeScaffold());
+        this.mover = new VillagerMover(config.isAllowFreeScaffold(), true);
     }
 
     public BuildJob getJob() {
@@ -311,14 +313,31 @@ public class FillAction implements BotTask {
             }
         }
 
+        boolean spreadAcrossWorkers = job.getActiveWorkerCount() > 1;
+        List<Integer> eligible = spreadAcrossWorkers ? new ArrayList<>() : null;
+        Integer targetLayerY = null;
+        boolean hitUnloadedChunk = false;
+
         for (int i = job.getIndex(); i < plan.size(); i++) {
             if (job.isIndexResolved(i) || job.isClaimedByOther(i, bot.getBotId())) {
                 continue;
             }
             HouseBlueprint.PlannedBlock candidate = plan.get(i);
+            if (spreadAcrossWorkers && targetLayerY != null) {
+                if (candidate.y() > targetLayerY + 1 || eligible.size() >= SPREAD_SCAN_LIMIT) {
+                    break;
+                }
+                if (candidate.y() > targetLayerY && eligible.size() >= 2) {
+                    break;
+                }
+            }
             int chunkX = candidate.x() >> 4;
             int chunkZ = candidate.z() >> 4;
             if (!world.isChunkLoaded(chunkX, chunkZ)) {
+                hitUnloadedChunk = true;
+                if (spreadAcrossWorkers && !eligible.isEmpty()) {
+                    break;
+                }
                 if (!warnedUnloadedChunk) {
                     owner.sendMessage(Component.text("目標區塊未載入，已自動暫停" + job.getLabel() + "任務。", NamedTextColor.YELLOW));
                     warnedUnloadedChunk = true;
@@ -337,10 +356,35 @@ public class FillAction implements BotTask {
                 job.markIndexResolved(i);
                 continue;
             }
-            if (job.claimIndex(i, bot.getBotId())) {
-                currentClaimedIndex = i;
-                return candidate;
+            if (!spreadAcrossWorkers) {
+                if (job.claimIndex(i, bot.getBotId())) {
+                    currentClaimedIndex = i;
+                    return candidate;
+                }
+            } else {
+                if (targetLayerY == null) {
+                    targetLayerY = candidate.y();
+                }
+                eligible.add(i);
             }
+        }
+
+        if (spreadAcrossWorkers && !eligible.isEmpty()) {
+            LivingEntity entity = bot.getEntity();
+            double botX = entity != null ? entity.getLocation().getX() : 0.0;
+            double botZ = entity != null ? entity.getLocation().getZ() : 0.0;
+            int picked = job.pickSpreadCandidate(eligible, bot.getBotId(), botX, botZ, MIN_WORKER_SEPARATION);
+            if (picked >= 0 && job.claimIndex(picked, bot.getBotId())) {
+                currentClaimedIndex = picked;
+                return plan.get(picked);
+            }
+        }
+
+        if (hitUnloadedChunk && !warnedUnloadedChunk) {
+            owner.sendMessage(Component.text("目標區塊未載入，已自動暫停" + job.getLabel() + "任務。", NamedTextColor.YELLOW));
+            warnedUnloadedChunk = true;
+            job.setPaused(true);
+            bot.setPaused(true);
         }
         return null;
     }
