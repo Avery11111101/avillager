@@ -13,7 +13,22 @@
 - **生存 / 創造雙模式**：
   - 一般玩家隨從採生存模式，需提供工具與建材。
   - 擁有 `avillager.admin` 權限的管理員可將隨從切換為「創造模式」（預留自動掃描周圍環境、免消耗建造與破壞建築能力）。
-- **控制 GUI**：右鍵隨從或使用 `/avillager gui` 開啟操作面板（跟隨、停止、繼續、背包、設選區 `pos1/pos2`、挖掘選區、蓋房範本、複製 AI 提示詞、切換模式、收回）。
+- **控制 GUI 與建築管理面板**：
+  - 右鍵隨從或使用 `/avillager gui` 開啟操作面板（跟隨、撿掉落物、停止、繼續、建築管理面板、背包、設選區 `pos1/pos2`、挖掘選區、蓋房範本、複製 AI 提示詞、切換模式、收回）。
+  - 使用 `/avillager build` 或控制面板按鈕開啟 **建築管理面板**；建築進度獨立保存於 `BuildJob`，切換隨從去跟隨或撿物不會覆蓋既有建築進度，可隨時查看缺料並繼續施工。
+- **跨組建材切換與玩家語言缺料顯示**：
+  - 生存模式建造時自動跨 27 格背包搜尋並切換同材質方塊；開著背包 GUI 也會即時同步避免不同步。
+  - 缺料暫停與缺料清單改用 Adventure `Component.translatable`，依每位玩家的遊戲語言自動顯示物品名稱（非內部英文 ID）。
+- **擬真移動（禁止亂傳送）與墊方塊回收**：
+  - 除了跟隨擁有者外，村民不會直接傳送至目標方塊；遇到高低差或障礙時自動墊方塊移動，離開或停止任務後自動挖回並歸還背包。
+- **自動吸物與撿掉落物模式**：
+  - 丟物品到村民身邊會自動吸進 27 格背包（跨組堆疊）。
+  - 新增 `/avillager pickup` 主動撿掉落物模式，自動搜尋周圍地面掉落物並收進背包。
+- **Discord AI 藍圖上傳與讀取**：
+  - 新增 `/avillager dc upload [內容]`（透過 Webhook 上傳至 Discord）與 `/avillager dc fetch [網址|訊息ID]`（讀取 Discord 頻道最新訊息/附件或指定網址的藍圖文字，支援 `BLOCK dx dy dz material` 與 `HOUSE ...` 格式）。
+- **CoreProtect 記錄與領地保護權限**：
+  - 軟相依掛鉤 `CoreProtect`（以 `#avillager:<玩家名>` 記錄所有方塊放置與破壞，支援 `/co i` 查詢）。
+  - 軟相依掛鉤 `WorldGuard`、`Residence` 與可選的 Bukkit 破壞/放置事件模擬檢查，先驗證擁有者權限再允許隨從動作。
 - **選區與擬真自動挖掘（Phase 2）**：
   - 使用 `/avillager pos1`、`/avillager pos2` 或控制面板設定選區，採由上往下順序挖掘。
   - **最佳工具選擇器**：自動從 27 格背包挑選最合適的工具（鎬/斧/鏟/鋤/剪刀），綜合比較材質等級與效率附魔。
@@ -33,15 +48,18 @@
 | :--- | :--- | :--- |
 | `/avillager summon` | 召喚你的專屬村民隨從 | `avillager.use` |
 | `/avillager gui` | 開啟控制介面 | `avillager.use` |
+| `/avillager build` | 開啟建築管理面板 | `avillager.use` |
 | `/avillager inv` | 開啟 27 格專屬背包 | `avillager.use` |
-| `/avillager follow` | 切換為跟隨護衛模式 | `avillager.use` |
+| `/avillager follow` | 切換為跟隨護衛模式（保留建築進度） | `avillager.use` |
+| `/avillager pickup` | 切換為撿掉落物模式（保留建築進度） | `avillager.use` |
 | `/avillager stop` | 停止當前任務並待命 | `avillager.use` |
-| `/avillager resume` | 繼續已暫停的任務（例如缺料補貨後） | `avillager.use` |
+| `/avillager resume` | 繼續已暫停的任務或保留建築 | `avillager.use` |
 | `/avillager pos1` / `pos2` `[h... \| <x> <y> <z>]` | 設定選區端點（腳下／視線方塊／指定或相對座標） | `avillager.use` |
 | `/avillager mine [方塊]` | 挖掘選區內全部或指定方塊 | `avillager.use` |
 | `/avillager fill <方塊>` | 以背包對應方塊填充選區 | `avillager.use` |
 | `/avillager house [樣式] [寬] [深] [高] [屋頂] [材質]` | 依參數建造房屋範本 | `avillager.use` |
 | `/avillager prompt` | 產生可點擊複製的 AI 提示詞 | `avillager.use` |
+| `/avillager dc <upload\|fetch>` | 上傳或從 Discord 讀取 AI 藍圖 | `avillager.use` |
 | `/avillager run <AI短指令>` | 解析並執行 AI 回覆的短指令 | `avillager.use` |
 | `/avillager dismiss` | 收回並移除隨從 | `avillager.use` |
 | `/avillager mode <survival\|creative>` | 切換隨從生存／創造模式 | `avillager.admin` |
@@ -64,6 +82,14 @@ mvn -B package -Pmc26_4_1 -pl avillager-plugin -am -DskipTests
 產物位置：`avillager-plugin/target/`（`avillager-<版本>-mc26.3.jar`、`avillager-<版本>-mc26.4.jar`、`avillager-<版本>-mc26.4.1.jar`）。
 
 ## 更新日誌 (Changelog)
+
+### v0.1.0（建築管理、墊方塊移動、撿物、Discord 藍圖、CoreProtect 與領地保護）
+- 新增 `InventoryHelper`：跨組自動切換建材、即時同步開啟中背包 GUI，並以 `Component.translatable` 依玩家遊戲語言顯示缺少的物品名稱。
+- 新增 `VillagerMover`：除跟隨玩家外禁止直接傳送村民，改為墊方塊爬升/搭橋並於離開或停止時自動挖回歸還背包。
+- 新增 `BuildJob` 與 `BuildManagerGui`（`/avillager build`）：建築進度獨立保留，切換去跟隨或撿物不會遺失進度。
+- 新增 `PickupAction`（`/avillager pickup`）與身邊掉落物自動吸入背包機制。
+- 新增 `DiscordBlueprintService` 與 `BlueprintTextParser`（`/avillager dc upload|fetch`）：支援 Webhook 上傳與 Discord 頻道/附件/網址藍圖讀取。
+- 新增 `CoreProtectBridge`（`#avillager:<玩家名>`，支援 `/co i`）與 `RegionProtectionBridge`（`WorldGuard`、`Residence` 與可選 Bukkit 事件權限檢查）。
 
 ### v0.1.0（Phase 3 & Phase 4）
 - 修復村民於夜晚自行跑去睡覺的問題：清除原版 Brain 記憶（`HOME`、`JOB_SITE`、`POTENTIAL_JOB_SITE`、`MEETING_POINT`）、刷新 `LAST_SLEPT`，並於排程即時喚醒誤睡的隨從。
