@@ -173,17 +173,32 @@ public class FillAction implements BotTask {
         HouseBlueprint.PlannedBlock target = findNextTarget(world, owner, bot);
         if (target == null) {
             if (job.isCompleted()) {
+                // 先還原暫時障礙方塊與墊腳方塊，再做最終完整性驗證，確保沒有遺留空洞或泥土
                 tempObstacles.restoreAll(villager, owner, cp, prot);
                 mover.cleanupAll(bot, owner, botManager, cp, prot);
                 botManager.cleanupPersistedBuildScaffolds(owner, job);
+
+                int reopened = verifyAndReopenMismatches(world);
+                if (reopened > 0) {
+                    botManager.markDirty();
+                    return;
+                }
+
                 adapter.setMainHandItem(villager, null);
-                owner.sendMessage(Component.text(
-                        job.getLabel() + "任務完成！共放置 " + job.getPlacedCount() + " 個方塊。",
-                        NamedTextColor.GREEN
-                ));
-                job.markCompleted();
-                botManager.clearBuildJob(bot.getOwnerUuid());
-                botManager.saveAll();
+                if (job.tryMarkCompletedOnce()) {
+                    int skipped = job.getSkippedCount();
+                    Component msg = (skipped > 0)
+                            ? Component.text(
+                                    job.getLabel() + "任務完成（已保留專案）！共放置 " + job.getPlacedCount()
+                                            + " 個方塊，另有 " + skipped + " 格因無權限或視線受阻略過。",
+                                    NamedTextColor.YELLOW)
+                            : Component.text(
+                                    job.getLabel() + "任務完成（已保留專案）！共放置 " + job.getPlacedCount() + " 個方塊。",
+                                    NamedTextColor.GREEN);
+                    owner.sendMessage(msg);
+                    // 完成後不自動移除專案，保留到使用者手動刪除
+                    botManager.saveAll();
+                }
                 bot.setTask(null);
             }
             return;
@@ -223,7 +238,16 @@ public class FillAction implements BotTask {
                 if (losBlockedTicks >= 40) {
                     tempObstacles.restoreAll(villager, owner, cp, prot);
                     losBlockedTicks = 0;
-                    resolveCurrentBlock(bot);
+                    if (currentClaimedIndex >= 0) {
+                        // 延後重試而非永久標記完成，避免留下空洞
+                        boolean deferred = job.deferBlock(currentClaimedIndex, bot.getBotId(), 2500L, 4);
+                        currentClaimedIndex = -1;
+                        if (!deferred) {
+                            cooldownTicks = 1;
+                        }
+                    } else {
+                        job.advanceIndex();
+                    }
                 }
                 return;
             }
@@ -233,7 +257,7 @@ public class FillAction implements BotTask {
         if (material.isAir()) {
             if (!prot.canBreak(owner, block)) {
                 warnNoPermission(owner);
-                resolveCurrentBlock(bot);
+                skipCurrentBlock(bot);
                 return;
             }
             BlockData oldData = block.getBlockData();
@@ -252,7 +276,7 @@ public class FillAction implements BotTask {
         // 先檢查擁有者是否有放置權限
         if (!prot.canPlace(owner, block, material)) {
             warnNoPermission(owner);
-            resolveCurrentBlock(bot);
+            skipCurrentBlock(bot);
             return;
         }
 
@@ -296,6 +320,41 @@ public class FillAction implements BotTask {
         }
     }
 
+    private void skipCurrentBlock(BotInstance bot) {
+        if (currentClaimedIndex >= 0) {
+            job.markSkipped(currentClaimedIndex);
+            currentClaimedIndex = -1;
+        } else {
+            job.markSkipped(job.getIndex());
+        }
+    }
+
+    /**
+     * 最終完整性驗證：掃描所有已載入區塊中的藍圖座標，
+     * 若發現仍缺少方塊或殘留錯誤方塊（如泥土洞），自動重新開啟並補建。
+     */
+    private int verifyAndReopenMismatches(World world) {
+        List<HouseBlueprint.PlannedBlock> plan = job.getPlan();
+        int reopened = 0;
+        for (int i = 0; i < plan.size(); i++) {
+            if (job.isSkipped(i)) {
+                continue;
+            }
+            HouseBlueprint.PlannedBlock planned = plan.get(i);
+            if (!world.isChunkLoaded(planned.x() >> 4, planned.z() >> 4)) {
+                continue;
+            }
+            Material actual = world.getBlockAt(planned.x(), planned.y(), planned.z()).getType();
+            Material desired = planned.material();
+            boolean matches = desired.isAir() ? actual.isAir() : actual == desired;
+            if (!matches) {
+                job.unresolveIndex(i);
+                reopened++;
+            }
+        }
+        return reopened;
+    }
+
     private HouseBlueprint.PlannedBlock findNextTarget(World world, Player owner, BotInstance bot) {
         List<HouseBlueprint.PlannedBlock> plan = job.getPlan();
 
@@ -333,7 +392,7 @@ public class FillAction implements BotTask {
         boolean hitUnloadedChunk = false;
 
         for (int i = job.getIndex(); i < plan.size(); i++) {
-            if (job.isIndexResolved(i) || job.isClaimedByOther(i, bot.getBotId())) {
+            if (job.isIndexResolved(i) || job.isClaimedByOther(i, bot.getBotId()) || job.isDeferredNow(i)) {
                 continue;
             }
             HouseBlueprint.PlannedBlock candidate = plan.get(i);
