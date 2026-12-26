@@ -71,7 +71,7 @@ public class GuiListener implements Listener {
 
         switch (event.getRawSlot()) {
             case ControlGui.SLOT_FOLLOW -> {
-                bot.setTask(new FollowAction(botManager.getConfig()));
+                bot.setTask(new FollowAction(botManager.getConfig(), botManager));
                 player.sendMessage(Component.text("隨從已切換為跟隨護衛模式（建築進度已保留）。", NamedTextColor.GREEN));
                 player.closeInventory();
             }

@@ -128,7 +128,7 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                 BotMode mode = (args.length >= 2) ? BotMode.fromString(args[1]) : BotMode.SURVIVAL;
                 BotInstance bot = botManager.summonBot(player, mode);
                 if (bot != null) {
-                    bot.setTask(new FollowAction(botManager.getConfig()));
+                    bot.setTask(new FollowAction(botManager.getConfig(), botManager));
                     player.sendMessage(Component.text(
                             "已召喚聰明的村名 " + bot.getShortLabel() + "（" + bot.getMode().getDisplayName()
                                     + "，背包：" + botManager.getEffectiveInventoryMode(player.getUniqueId()).getDisplayName()
@@ -197,7 +197,7 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
             case "follow" -> {
                 BotInstance bot = requireBot(player, explicitTarget, label);
                 if (bot != null) {
-                    bot.setTask(new FollowAction(botManager.getConfig()));
+                    bot.setTask(new FollowAction(botManager.getConfig(), botManager));
                     player.sendMessage(Component.text("隨從 " + bot.getShortLabel() + " 已切換為跟隨護衛模式（建築進度已保留）。", NamedTextColor.GREEN));
                 }
             }
@@ -414,7 +414,7 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
     private void executeParsedCommand(Player player, BotInstance bot, CommandParser.ParsedCommand parsed, String label) {
         switch (parsed.type()) {
             case FOLLOW -> {
-                bot.setTask(new FollowAction(botManager.getConfig()));
+                bot.setTask(new FollowAction(botManager.getConfig(), botManager));
                 player.sendMessage(Component.text("已執行 AI 指令：FOLLOW（跟隨護衛）。", NamedTextColor.GREEN));
             }
             case PICKUP -> {
