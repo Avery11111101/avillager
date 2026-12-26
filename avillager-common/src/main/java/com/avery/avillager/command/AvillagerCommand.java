@@ -4,16 +4,22 @@ import com.avery.avillager.actions.FillAction;
 import com.avery.avillager.actions.FollowAction;
 import com.avery.avillager.actions.HouseBlueprint;
 import com.avery.avillager.actions.MineAction;
+import com.avery.avillager.actions.PickupAction;
+import com.avery.avillager.ai.BlueprintTextParser;
 import com.avery.avillager.ai.CommandParser;
+import com.avery.avillager.ai.DiscordBlueprintService;
 import com.avery.avillager.ai.PromptExporter;
 import com.avery.avillager.api.BotMode;
 import com.avery.avillager.core.BlockRegion;
 import com.avery.avillager.core.BotInstance;
 import com.avery.avillager.core.BotManager;
+import com.avery.avillager.core.BuildJob;
 import com.avery.avillager.gui.BotInventoryGui;
+import com.avery.avillager.gui.BuildManagerGui;
 import com.avery.avillager.gui.ControlGui;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
+import org.bukkit.Bukkit;
 import org.bukkit.FluidCollisionMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -38,16 +44,18 @@ import java.util.Locale;
 public class AvillagerCommand implements CommandExecutor, TabCompleter {
 
     private static final List<String> SUBCOMMANDS = Arrays.asList(
-            "summon", "gui", "inv", "follow", "stop", "resume", "pos1", "pos2",
-            "mine", "fill", "house", "prompt", "run", "dismiss", "mode", "reload"
+            "summon", "gui", "build", "inv", "follow", "pickup", "stop", "resume", "pos1", "pos2",
+            "mine", "fill", "house", "prompt", "dc", "run", "dismiss", "mode", "reload"
     );
 
     private final JavaPlugin plugin;
     private final BotManager botManager;
+    private final DiscordBlueprintService discordService;
 
-    public AvillagerCommand(JavaPlugin plugin, BotManager botManager) {
+    public AvillagerCommand(JavaPlugin plugin, BotManager botManager, DiscordBlueprintService discordService) {
         this.plugin = plugin;
         this.botManager = botManager;
+        this.discordService = discordService;
     }
 
     @Override
@@ -66,6 +74,7 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
             }
             plugin.reloadConfig();
             botManager.getConfig().reload(plugin.getConfig());
+            botManager.reloadProtectionSettings();
             sender.sendMessage(Component.text("已重新載入 avillager 設定檔。", NamedTextColor.GREEN));
             return true;
         }
@@ -93,6 +102,12 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                     ControlGui.open(player, bot);
                 }
             }
+            case "build" -> {
+                BotInstance bot = requireBot(player);
+                if (bot != null) {
+                    BuildManagerGui.open(player, bot);
+                }
+            }
             case "inv" -> {
                 BotInstance bot = requireBot(player);
                 if (bot != null) {
@@ -103,7 +118,14 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                 BotInstance bot = requireBot(player);
                 if (bot != null) {
                     bot.setTask(new FollowAction(botManager.getConfig()));
-                    player.sendMessage(Component.text("隨從已切換為跟隨護衛模式。", NamedTextColor.GREEN));
+                    player.sendMessage(Component.text("隨從已切換為跟隨護衛模式（建築進度已保留）。", NamedTextColor.GREEN));
+                }
+            }
+            case "pickup" -> {
+                BotInstance bot = requireBot(player);
+                if (bot != null) {
+                    bot.setTask(new PickupAction(botManager.getConfig(), botManager));
+                    player.sendMessage(Component.text("隨從已切換為撿掉落物模式（建築進度已保留）。", NamedTextColor.AQUA));
                 }
             }
             case "stop" -> {
@@ -116,8 +138,17 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
             case "resume" -> {
                 BotInstance bot = requireBot(player);
                 if (bot != null) {
-                    if (bot.getCurrentTask() == null) {
-                        player.sendMessage(Component.text("目前沒有可繼續的任務。", NamedTextColor.YELLOW));
+                    BuildJob job = bot.getBuildJob();
+                    if (job != null && !job.isCompleted()) {
+                        if (bot.getCurrentTask() instanceof FillAction fill && fill.getJob() == job) {
+                            job.setPaused(false);
+                            bot.setPaused(false);
+                        } else {
+                            bot.setTask(new FillAction(botManager.getConfig(), botManager.getAdapter(), botManager, job));
+                        }
+                        player.sendMessage(Component.text("已繼續建築「" + job.getLabel() + "」（進度：" + job.formatProgress() + "）。", NamedTextColor.GREEN));
+                    } else if (bot.getCurrentTask() == null) {
+                        player.sendMessage(Component.text("目前沒有可繼續的任務或保留建築。", NamedTextColor.YELLOW));
                     } else {
                         bot.setPaused(false);
                         player.sendMessage(Component.text("已繼續目前任務：" + bot.getStatusText(), NamedTextColor.GREEN));
@@ -194,6 +225,12 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                 BotInstance bot = requireBot(player);
                 if (bot != null) {
                     player.sendMessage(PromptExporter.createCopyComponent(bot));
+                }
+            }
+            case "dc" -> {
+                BotInstance bot = requireBot(player);
+                if (bot != null) {
+                    handleDiscordCommand(player, bot, Arrays.copyOfRange(args, 1, args.length), label);
                 }
             }
             case "run" -> {
@@ -285,6 +322,10 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                 bot.setTask(new FollowAction(botManager.getConfig()));
                 player.sendMessage(Component.text("已執行 AI 指令：FOLLOW（跟隨護衛）。", NamedTextColor.GREEN));
             }
+            case PICKUP -> {
+                bot.setTask(new PickupAction(botManager.getConfig(), botManager));
+                player.sendMessage(Component.text("已執行 AI 指令：PICKUP（撿掉落物模式）。", NamedTextColor.AQUA));
+            }
             case STOP -> {
                 bot.setTask(null);
                 player.sendMessage(Component.text("已執行 AI 指令：STOP（停止待命）。", NamedTextColor.YELLOW));
@@ -364,18 +405,79 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
         return bot;
     }
 
+    private void handleDiscordCommand(Player player, BotInstance bot, String[] dcArgs, String label) {
+        if (dcArgs.length == 0) {
+            player.sendMessage(Component.text("用法：/" + label + " dc <upload [內容] | fetch [網址或訊息ID]>", NamedTextColor.YELLOW));
+            return;
+        }
+        String action = dcArgs[0].toLowerCase(Locale.ROOT);
+        if (action.equals("upload")) {
+            String content = (dcArgs.length >= 2)
+                    ? String.join(" ", Arrays.copyOfRange(dcArgs, 1, dcArgs.length))
+                    : PromptExporter.buildPromptText(bot);
+            player.sendMessage(Component.text("正在上傳至 Discord...", NamedTextColor.AQUA));
+            discordService.uploadToWebhookAsync(botManager.getConfig(), content, player.getName()).thenAccept(result ->
+                    Bukkit.getScheduler().runTask(plugin, () -> {
+                        if (result.success()) {
+                            player.sendMessage(Component.text("已成功上傳至 Discord 頻道！", NamedTextColor.GREEN));
+                        } else {
+                            player.sendMessage(Component.text(result.errorMessage(), NamedTextColor.RED));
+                        }
+                    })
+            );
+            return;
+        }
+        if (action.equals("fetch")) {
+            String target = (dcArgs.length >= 2) ? dcArgs[1] : null;
+            player.sendMessage(Component.text("正在讀取 Discord 藍圖，請稍候...", NamedTextColor.AQUA));
+            Location origin = player.getLocation().getBlock().getLocation();
+            discordService.fetchBlueprintAsync(botManager.getConfig(), target).thenAccept(result ->
+                    Bukkit.getScheduler().runTask(plugin, () -> {
+                        if (!result.success()) {
+                            player.sendMessage(Component.text(result.errorMessage(), NamedTextColor.RED));
+                            return;
+                        }
+                        BlueprintTextParser.ParseResult parsed = BlueprintTextParser.parse(
+                                origin, result.content(), result.sourceLabel()
+                        );
+                        if (!parsed.valid()) {
+                            player.sendMessage(Component.text("藍圖解析失敗：" + parsed.errorMessage(), NamedTextColor.RED));
+                            return;
+                        }
+                        bot.setTask(new FillAction(
+                                botManager.getConfig(),
+                                botManager.getAdapter(),
+                                botManager,
+                                origin.getWorld().getUID(),
+                                parsed.blocks(),
+                                parsed.label()
+                        ));
+                        player.sendMessage(Component.text(
+                                "已從 Discord 讀取「" + parsed.label() + "」（共 " + parsed.blocks().size() + " 格）並開始施工！",
+                                NamedTextColor.GREEN
+                        ));
+                    })
+            );
+            return;
+        }
+        player.sendMessage(Component.text("未知的 dc 子指令，請使用 upload 或 fetch。", NamedTextColor.YELLOW));
+    }
+
     private void sendHelp(CommandSender sender, String label) {
         sender.sendMessage(Component.text("=== avillager（聰明的村名）指令 ===", NamedTextColor.GOLD));
         sender.sendMessage(Component.text("/" + label + " summon [survival|creative] - 召喚隨從", NamedTextColor.GRAY));
         sender.sendMessage(Component.text("/" + label + " gui - 開啟控制介面", NamedTextColor.GRAY));
+        sender.sendMessage(Component.text("/" + label + " build - 開啟建築管理面板", NamedTextColor.GRAY));
         sender.sendMessage(Component.text("/" + label + " inv - 開啟 27 格背包", NamedTextColor.GRAY));
         sender.sendMessage(Component.text("/" + label + " follow - 跟隨並護衛玩家", NamedTextColor.GRAY));
-        sender.sendMessage(Component.text("/" + label + " stop / resume - 停止待命或繼續任務", NamedTextColor.GRAY));
+        sender.sendMessage(Component.text("/" + label + " pickup - 主動撿取周圍掉落物", NamedTextColor.GRAY));
+        sender.sendMessage(Component.text("/" + label + " stop / resume - 停止待命或繼續任務/建築", NamedTextColor.GRAY));
         sender.sendMessage(Component.text("/" + label + " pos1 / pos2 [h... | <x> <y> <z>] - 設定選區端點（腳下/視線方塊/座標）", NamedTextColor.GRAY));
         sender.sendMessage(Component.text("/" + label + " mine [方塊] - 挖掘選區內方塊", NamedTextColor.GRAY));
         sender.sendMessage(Component.text("/" + label + " fill <方塊> - 填充選區", NamedTextColor.GRAY));
         sender.sendMessage(Component.text("/" + label + " house [style] [w] [d] [h] [roof] [mat] - 蓋房範本", NamedTextColor.GRAY));
         sender.sendMessage(Component.text("/" + label + " prompt - 產生 AI 一鍵複製提示詞", NamedTextColor.GRAY));
+        sender.sendMessage(Component.text("/" + label + " dc <upload|fetch> - 上傳或從 Discord 讀取 AI 藍圖", NamedTextColor.GRAY));
         sender.sendMessage(Component.text("/" + label + " run <短指令> - 執行 AI 回覆短指令", NamedTextColor.GRAY));
         sender.sendMessage(Component.text("/" + label + " dismiss - 收回隨從", NamedTextColor.GRAY));
         if (sender.hasPermission(BotManager.ADMIN_PERMISSION)) {
@@ -446,8 +548,10 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
             }
         } else if (args.length == 2 && args[0].equalsIgnoreCase("house")) {
             completions.addAll(Arrays.asList("cottage", "flat"));
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("dc")) {
+            completions.addAll(Arrays.asList("upload", "fetch"));
         } else if (args.length == 2 && args[0].equalsIgnoreCase("run")) {
-            completions.addAll(Arrays.asList("FOLLOW", "STOP", "MINE", "FILL", "HOUSE"));
+            completions.addAll(Arrays.asList("FOLLOW", "PICKUP", "STOP", "MINE", "FILL", "HOUSE"));
         }
         return completions;
     }

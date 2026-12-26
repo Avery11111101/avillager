@@ -13,6 +13,8 @@ protection:
   disable-trading: true
   # 死亡噴裝規則：inherit（繼承世界 keepInventory）、true（強制掉落）、false（強制保留）
   drop-inventory-on-death: inherit
+  # 除了原生掛鉤 WorldGuard / Residence 外，是否額外發送 Bukkit 破壞/放置事件以相容其他領地插件
+  check-bukkit-events: true
 
 behavior:
   follow-distance: 3.5
@@ -28,3 +30,21 @@ behavior:
   mine-speed-multiplier: 1.0
   # 耐久保護門檻（剩餘耐久 <= 1 時停用該工具）
   tool-min-durability-reserve: 1
+  # 墊方塊移動：若背包內沒有土/圓石等建材，是否允許使用暫時泥土墊腳（用完自動挖掉且不歸還背包）
+  allow-free-scaffold: true
+  # 丟物品到村民身邊自動吸入背包的偵測半徑
+  drop-absorb-radius: 2.5
+  # 撿掉落物模式主動掃描的半徑
+  pickup-scan-radius: 12.0
+
+discord:
+  # 啟用 Discord 藍圖上傳/讀取功能（設為 true 並填入下方資訊後執行 /avillager reload）
+  enabled: false
+  # 用於讀取頻道訊息與附件的 Discord Bot Token
+  bot-token: ""
+  # 目標 Discord 頻道 ID
+  channel-id: ""
+  # 用於 /avillager dc upload 上傳提示詞/指令的 Discord Webhook 網址
+  webhook-url: ""
+  # 讀取 Discord 附件的檔案大小上限（預設 512 KB）
+  max-file-bytes: 524288

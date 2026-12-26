@@ -22,7 +22,9 @@ import java.util.List;
 public class ControlGui implements InventoryHolder {
 
     public static final int SLOT_FOLLOW = 10;
+    public static final int SLOT_PICKUP = 11;
     public static final int SLOT_STOP = 12;
+    public static final int SLOT_BUILD_MANAGER = 13;
     public static final int SLOT_INVENTORY = 14;
     public static final int SLOT_MODE = 16;
     public static final int SLOT_POS1 = 18;
@@ -47,7 +49,14 @@ public class ControlGui implements InventoryHolder {
                 Material.LEAD,
                 "跟隨護衛",
                 NamedTextColor.GREEN,
-                List.of("目前狀態：" + bot.getStatusText(), "點擊讓隨從跟隨並保護你")
+                List.of("目前狀態：" + bot.getStatusText(), "點擊讓隨從跟隨並保護你（不覆蓋建築進度）")
+        ));
+
+        inventory.setItem(SLOT_PICKUP, buildButton(
+                Material.HOPPER,
+                "撿掉落物模式",
+                NamedTextColor.AQUA,
+                List.of("主動幫你撿取周圍的地面掉落物", "自動收進隨從的 27 格背包")
         ));
 
         inventory.setItem(SLOT_STOP, buildButton(
@@ -55,6 +64,18 @@ public class ControlGui implements InventoryHolder {
                 "停止待命",
                 NamedTextColor.YELLOW,
                 List.of("停止目前進行中的任務")
+        ));
+
+        inventory.setItem(SLOT_BUILD_MANAGER, buildButton(
+                Material.CRAFTING_TABLE,
+                "建築管理面板",
+                NamedTextColor.GOLD,
+                List.of(
+                        bot.getBuildJob() == null
+                                ? "目前無進行中的建築"
+                                : "保留進度：" + bot.getBuildJob().getLabel() + "（" + bot.getBuildJob().formatProgress() + "）",
+                        "管理、暫停、繼續、查看缺料或讀取 DC 藍圖"
+                )
         ));
 
         inventory.setItem(SLOT_INVENTORY, buildButton(
