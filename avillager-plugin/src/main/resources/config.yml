@@ -1,0 +1,30 @@
+# avillager（聰明的村名）設定檔
+# 支援版本：Paper 26.3 / 26.4 / 26.4.1
+
+max-bots-per-player: 1
+inventory-size: 27
+
+protection:
+  # false = 可受傷模式（會扣血死亡）
+  invulnerable: false
+  # 預設免疫擁有者誤傷
+  prevent-owner-damage: true
+  # 關閉原版村民交易介面（改為開啟控制 GUI）
+  disable-trading: true
+  # 死亡噴裝規則：inherit（繼承世界 keepInventory）、true（強制掉落）、false（強制保留）
+  drop-inventory-on-death: inherit
+
+behavior:
+  follow-distance: 3.5
+  follow-teleport-distance: 20.0
+  # 跟隨護衛反擊設定
+  guard-enabled: true
+  guard-range: 12.0
+  guard-attack-damage: 4.0
+  guard-attack-cooldown-ticks: 20
+  # 慢速擬真模式：填充每 5 tick 放置 1 格
+  fill-interval-ticks: 5
+  # 挖掘速度倍率（1.0 = 貼近原版速度）
+  mine-speed-multiplier: 1.0
+  # 耐久保護門檻（剩餘耐久 <= 1 時停用該工具）
+  tool-min-durability-reserve: 1

@@ -1,0 +1,80 @@
+package com.avery.avillager.v26_4;
+
+import com.avery.avillager.api.BotMode;
+import com.avery.avillager.api.DropPolicy;
+import com.avery.avillager.api.VersionAdapter;
+import org.bukkit.Bukkit;
+import org.bukkit.GameRule;
+import org.bukkit.NamespacedKey;
+import org.bukkit.World;
+import org.bukkit.block.Block;
+import org.bukkit.entity.Villager;
+import org.bukkit.inventory.EntityEquipment;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.persistence.PersistentDataContainer;
+import org.bukkit.persistence.PersistentDataType;
+
+import java.util.UUID;
+
+/**
+ * Paper 26.4 版本適配層。
+ */
+public class AdapterV26_4 implements VersionAdapter {
+
+    @Override
+    public String getTargetVersion() {
+        return "26.4";
+    }
+
+    @Override
+    public void setupBotEntity(
+            Villager villager,
+            UUID botId,
+            UUID ownerUuid,
+            boolean invulnerable,
+            BotMode mode,
+            NamespacedKey botIdKey,
+            NamespacedKey ownerKey
+    ) {
+        PersistentDataContainer pdc = villager.getPersistentDataContainer();
+        pdc.set(botIdKey, PersistentDataType.STRING, botId.toString());
+        pdc.set(ownerKey, PersistentDataType.STRING, ownerUuid.toString());
+
+        villager.setAI(true);
+        villager.setInvulnerable(invulnerable);
+        villager.setRemoveWhenFarAway(false);
+        villager.setPersistent(true);
+        villager.setCanPickupItems(false);
+        villager.setSilent(false);
+        villager.setAdult();
+
+        clearVanillaGoals(villager);
+    }
+
+    @Override
+    public void clearVanillaGoals(Villager villager) {
+        Bukkit.getMobGoals().removeAllGoals(villager);
+    }
+
+    @Override
+    public void setMainHandItem(Villager villager, ItemStack item) {
+        EntityEquipment equipment = villager.getEquipment();
+        if (equipment != null) {
+            equipment.setItemInMainHand(item);
+        }
+    }
+
+    @Override
+    public boolean shouldDropInventoryOnDeath(World world, DropPolicy policy) {
+        Boolean keepInventory = world.getGameRuleValue(GameRule.KEEP_INVENTORY);
+        return policy.shouldDrop(Boolean.TRUE.equals(keepInventory));
+    }
+
+    @Override
+    public float getDestroySpeed(ItemStack tool, Block block) {
+        if (tool == null || tool.getType().isAir()) {
+            return 1.0f;
+        }
+        return block.getDestroySpeed(tool, true);
+    }
+}

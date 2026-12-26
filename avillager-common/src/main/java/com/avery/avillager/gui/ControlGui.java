@@ -1,0 +1,102 @@
+package com.avery.avillager.gui;
+
+import com.avery.avillager.core.BotInstance;
+import com.avery.avillager.core.BotManager;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
+import org.bukkit.Bukkit;
+import org.bukkit.Material;
+import org.bukkit.entity.Player;
+import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.InventoryHolder;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
+import org.jetbrains.annotations.NotNull;
+
+import java.util.List;
+
+/**
+ * 隨從控制面板箱子 GUI。
+ */
+public class ControlGui implements InventoryHolder {
+
+    public static final int SLOT_FOLLOW = 10;
+    public static final int SLOT_STOP = 12;
+    public static final int SLOT_INVENTORY = 14;
+    public static final int SLOT_MODE = 16;
+    public static final int SLOT_DISMISS = 22;
+
+    private final BotInstance bot;
+    private final Inventory inventory;
+
+    public ControlGui(Player viewer, BotInstance bot) {
+        this.bot = bot;
+        this.inventory = Bukkit.createInventory(this, 27, Component.text("聰明的村名 - 控制面板"));
+        populateItems(viewer);
+    }
+
+    private void populateItems(Player viewer) {
+        inventory.setItem(SLOT_FOLLOW, buildButton(
+                Material.LEAD,
+                "跟隨護衛",
+                NamedTextColor.GREEN,
+                List.of("目前狀態：" + bot.getStatusText(), "點擊讓隨從跟隨並保護你")
+        ));
+
+        inventory.setItem(SLOT_STOP, buildButton(
+                Material.BARRIER,
+                "停止待命",
+                NamedTextColor.YELLOW,
+                List.of("停止目前進行中的任務")
+        ));
+
+        inventory.setItem(SLOT_INVENTORY, buildButton(
+                Material.CHEST,
+                "開啟隨從背包",
+                NamedTextColor.AQUA,
+                List.of("27 格專屬持久化背包", "僅擁有者與管理員可開啟")
+        ));
+
+        if (viewer.hasPermission(BotManager.ADMIN_PERMISSION)) {
+            inventory.setItem(SLOT_MODE, buildButton(
+                    Material.NETHER_STAR,
+                    "切換模式（管理員）",
+                    NamedTextColor.LIGHT_PURPLE,
+                    List.of("目前模式：" + bot.getMode().getDisplayName(), "點擊切換生存 / 創造模式")
+            ));
+        }
+
+        inventory.setItem(SLOT_DISMISS, buildButton(
+                Material.TNT,
+                "收回隨從",
+                NamedTextColor.RED,
+                List.of("移除此隨從實體並清除紀錄")
+        ));
+    }
+
+    private ItemStack buildButton(Material material, String name, NamedTextColor color, List<String> loreLines) {
+        ItemStack stack = new ItemStack(material);
+        ItemMeta meta = stack.getItemMeta();
+        if (meta != null) {
+            meta.displayName(Component.text(name, color));
+            meta.lore(loreLines.stream()
+                    .map(line -> Component.text(line, NamedTextColor.GRAY))
+                    .toList());
+            stack.setItemMeta(meta);
+        }
+        return stack;
+    }
+
+    public BotInstance getBot() {
+        return bot;
+    }
+
+    @Override
+    public @NotNull Inventory getInventory() {
+        return inventory;
+    }
+
+    public static void open(Player player, BotInstance bot) {
+        player.openInventory(new ControlGui(player, bot).getInventory());
+    }
+}
