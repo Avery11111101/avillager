@@ -2,10 +2,14 @@ package com.avery.avillager.actions;
 
 import com.avery.avillager.api.BotMode;
 import com.avery.avillager.api.VersionAdapter;
+import com.avery.avillager.compat.CoreProtectBridge;
+import com.avery.avillager.compat.RegionProtectionBridge;
 import com.avery.avillager.core.BlockRegion;
 import com.avery.avillager.core.BotInstance;
 import com.avery.avillager.core.BotManager;
 import com.avery.avillager.core.BotTask;
+import com.avery.avillager.core.BuildJob;
+import com.avery.avillager.core.InventoryHelper;
 import com.avery.avillager.core.PluginConfig;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -15,6 +19,7 @@ import org.bukkit.Material;
 import org.bukkit.SoundCategory;
 import org.bukkit.World;
 import org.bukkit.block.Block;
+import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Villager;
 import org.bukkit.inventory.ItemStack;
@@ -22,33 +27,30 @@ import org.bukkit.inventory.ItemStack;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
  * 逐格填充／建築藍圖放置任務：
- * - 支援選區統一填充與 {@link HouseBlueprint.PlannedBlock} 逐格蓋屋。
- * - 生存模式：依序檢查並扣除背包方塊，缺料時自動暫停並通知尚差數量。
- * - 創造模式：不檢查也不消耗背包物品，直接放置方塊。
+ * - 透過 {@link BuildJob} 保留進度，切換去跟隨或撿物後仍可在建築管理面板繼續施工。
+ * - 不直接傳送村民到施工方塊，改用 {@link VillagerMover} 墊方塊並在離開/停止後挖回。
+ * - 生存模式跨組自動切換背包同材質方塊；缺料時依玩家遊戲語言顯示所有缺少的物品名稱。
+ * - 施工前檢查領地/世界保護權限，施工後寫入 CoreProtect ({@code /co i}) 紀錄。
  */
 public class FillAction implements BotTask {
 
     private static final double PLACE_REACH = 4.5;
-    private static final double TELEPORT_THRESHOLD = 16.0;
-    private static final int STUCK_TELEPORT_TICKS = 60;
     private static final int SAVE_EVERY_BLOCKS = 8;
 
     private final PluginConfig config;
     private final VersionAdapter adapter;
     private final BotManager botManager;
-    private final UUID worldUuid;
-    private final List<HouseBlueprint.PlannedBlock> plan;
-    private final String label;
+    private final BuildJob job;
+    private final VillagerMover mover;
 
-    private int index = 0;
-    private int placedCount = 0;
     private int cooldownTicks = 0;
-    private int stuckTicks = 0;
     private boolean warnedUnloadedChunk = false;
+    private boolean warnedPermission = false;
 
     /**
      * 建構子 1：選區填充模式（由下往上填滿指定材質）。
@@ -60,12 +62,11 @@ public class FillAction implements BotTask {
             BlockRegion region,
             Material fillMaterial
     ) {
-        this.config = config;
-        this.adapter = adapter;
-        this.botManager = botManager;
-        this.worldUuid = region.getWorldUuid();
-        this.label = "填充 " + fillMaterial.name();
-        this.plan = buildRegionPlan(region, fillMaterial);
+        this(config, adapter, botManager, new BuildJob(
+                region.getWorldUuid(),
+                buildRegionPlan(region, fillMaterial),
+                "填充 " + fillMaterial.name()
+        ));
     }
 
     /**
@@ -79,12 +80,27 @@ public class FillAction implements BotTask {
             List<HouseBlueprint.PlannedBlock> plan,
             String label
     ) {
+        this(config, adapter, botManager, new BuildJob(worldUuid, plan, label));
+    }
+
+    /**
+     * 建構子 3：從既有的 {@link BuildJob} 接續施工（建築管理面板用）。
+     */
+    public FillAction(
+            PluginConfig config,
+            VersionAdapter adapter,
+            BotManager botManager,
+            BuildJob job
+    ) {
         this.config = config;
         this.adapter = adapter;
         this.botManager = botManager;
-        this.worldUuid = worldUuid;
-        this.plan = (plan == null) ? List.of() : new ArrayList<>(plan);
-        this.label = (label == null || label.isBlank()) ? "建築藍圖" : label;
+        this.job = job;
+        this.mover = new VillagerMover(config.isAllowFreeScaffold());
+    }
+
+    public BuildJob getJob() {
+        return job;
     }
 
     private static List<HouseBlueprint.PlannedBlock> buildRegionPlan(BlockRegion region, Material fillMaterial) {
@@ -93,7 +109,6 @@ public class FillAction implements BotTask {
         for (BlockRegion.BlockCoord coord : coords) {
             result.add(new HouseBlueprint.PlannedBlock(coord.x(), coord.y(), coord.z(), fillMaterial));
         }
-        // 反轉為由下往上排序，確保地基先完成
         result.sort(Comparator.comparingInt(HouseBlueprint.PlannedBlock::y)
                 .thenComparingInt(HouseBlueprint.PlannedBlock::x)
                 .thenComparingInt(HouseBlueprint.PlannedBlock::z));
@@ -102,11 +117,11 @@ public class FillAction implements BotTask {
 
     @Override
     public void start(BotInstance bot) {
-        this.index = 0;
-        this.placedCount = 0;
+        bot.setBuildJob(job);
+        job.setPaused(false);
         this.cooldownTicks = 0;
-        this.stuckTicks = 0;
         this.warnedUnloadedChunk = false;
+        this.warnedPermission = false;
     }
 
     @Override
@@ -114,13 +129,14 @@ public class FillAction implements BotTask {
         Villager villager = bot.getEntity();
         Player owner = Bukkit.getPlayer(bot.getOwnerUuid());
         if (villager == null || owner == null || !owner.isOnline()) {
+            job.setPaused(true);
             bot.setPaused(true);
             return;
         }
 
-        World world = Bukkit.getWorld(worldUuid);
+        World world = Bukkit.getWorld(job.getWorldUuid());
         if (world == null) {
-            owner.sendMessage(Component.text("目標所在世界已卸載，已停止" + label + "任務。", NamedTextColor.RED));
+            owner.sendMessage(Component.text("目標所在世界已卸載，已停止" + job.getLabel() + "任務。", NamedTextColor.RED));
             bot.setTask(null);
             return;
         }
@@ -130,14 +146,20 @@ public class FillAction implements BotTask {
             return;
         }
 
+        CoreProtectBridge cp = botManager.getCoreProtect();
+        RegionProtectionBridge prot = botManager.getProtection();
+
         HouseBlueprint.PlannedBlock target = findNextTarget(world, owner, bot);
         if (target == null) {
-            if (index >= plan.size()) {
+            if (job.isCompleted()) {
+                mover.cleanupAll(bot, owner, cp, prot);
                 adapter.setMainHandItem(villager, null);
                 owner.sendMessage(Component.text(
-                        label + "任務完成！共放置 " + placedCount + " 個方塊。",
+                        job.getLabel() + "任務完成！共放置 " + job.getPlacedCount() + " 個方塊。",
                         NamedTextColor.GREEN
                 ));
+                job.markCompleted();
+                bot.setBuildJob(null);
                 botManager.saveAll();
                 bot.setTask(null);
             }
@@ -147,72 +169,86 @@ public class FillAction implements BotTask {
         Block block = world.getBlockAt(target.x(), target.y(), target.z());
         Location blockCenter = block.getLocation().add(0.5, 0.5, 0.5);
         if (!villager.getWorld().equals(world)) {
-            villager.teleport(findSafeStandLocation(blockCenter));
+            owner.sendMessage(Component.text("隨從與建築工地不在同一世界，已暫停施工（請先召喚隨從到同一世界）。", NamedTextColor.YELLOW));
+            job.setPaused(true);
+            bot.setPaused(true);
             return;
         }
 
-        double distSq = villager.getLocation().distanceSquared(blockCenter);
-        if (distSq > PLACE_REACH * PLACE_REACH) {
-            stuckTicks++;
-            if (distSq > TELEPORT_THRESHOLD * TELEPORT_THRESHOLD || stuckTicks >= STUCK_TELEPORT_TICKS) {
-                villager.teleport(findSafeStandLocation(blockCenter));
-                stuckTicks = 0;
-            } else {
-                villager.getPathfinder().moveTo(blockCenter, 1.15);
-            }
+        boolean arrived = mover.moveToward(bot, owner, blockCenter, PLACE_REACH, 1.15, cp, prot);
+        if (!arrived) {
             return;
         }
-
-        stuckTicks = 0;
-        villager.getPathfinder().stopPathfinding();
 
         Material material = target.material();
         if (material.isAir()) {
+            if (!prot.canBreak(owner, block)) {
+                warnNoPermission(owner);
+                job.advanceIndex();
+                return;
+            }
+            BlockData oldData = block.getBlockData();
+            Material oldType = block.getType();
             block.setType(Material.AIR, true);
+            cp.logRemoval(owner.getName(), block.getLocation(), oldType, oldData);
             villager.swingMainHand();
-            placedCount++;
-            index++;
+            job.incrementPlacedCount();
+            job.advanceIndex();
             cooldownTicks = Math.max(1, config.getFillIntervalTicks());
             savePeriodically();
             return;
         }
 
+        // 先檢查擁有者是否有放置權限
+        if (!prot.canPlace(owner, block, material)) {
+            warnNoPermission(owner);
+            job.advanceIndex();
+            return;
+        }
+
         if (bot.getMode() == BotMode.SURVIVAL) {
-            if (!consumeOneFromInventory(bot.getInventoryContents(), material)) {
-                int remainingNeeded = countRemainingOfMaterial(world, material);
+            if (!InventoryHelper.consumeOne(bot.getInventoryContents(), material)) {
+                Map<Material, Integer> missing = job.calculateMissingMaterials(world, bot.getInventoryContents());
                 adapter.setMainHandItem(villager, null);
+                job.setPaused(true);
                 bot.setPaused(true);
-                owner.sendMessage(Component.text(
-                        "随從背包缺少「" + material.name() + "」，尚差 " + remainingNeeded
-                                + " 個！已自動暫停，補料後請輸入 /avillager resume 或再次執行繼續。",
-                        NamedTextColor.YELLOW
-                ));
+
+                Component msg = Component.text("隨從背包缺少：", NamedTextColor.YELLOW)
+                        .append(missing.isEmpty()
+                                ? InventoryHelper.itemName(material).color(NamedTextColor.WHITE)
+                                : InventoryHelper.formatMissingMaterials(missing))
+                        .append(Component.text("！已暫停並保留進度，補料後請於建築管理面板或輸入 /avillager resume 繼續。", NamedTextColor.YELLOW));
+                owner.sendMessage(msg);
                 botManager.saveAll();
                 return;
             }
+            botManager.syncOpenInventoryViews(bot);
         }
 
         adapter.setMainHandItem(villager, new ItemStack(material));
         block.setType(material, true);
+        cp.logPlacement(owner.getName(), block.getLocation(), material, block.getBlockData());
         villager.swingMainHand();
         world.playSound(blockCenter, block.getBlockSoundGroup().getPlaceSound(), SoundCategory.BLOCKS, 0.8f, 1.0f);
 
-        placedCount++;
-        index++;
+        job.incrementPlacedCount();
+        job.advanceIndex();
         cooldownTicks = Math.max(1, config.getFillIntervalTicks());
         savePeriodically();
     }
 
     private HouseBlueprint.PlannedBlock findNextTarget(World world, Player owner, BotInstance bot) {
-        while (index < plan.size()) {
-            HouseBlueprint.PlannedBlock candidate = plan.get(index);
+        List<HouseBlueprint.PlannedBlock> plan = job.getPlan();
+        while (job.getIndex() < plan.size()) {
+            HouseBlueprint.PlannedBlock candidate = plan.get(job.getIndex());
             int chunkX = candidate.x() >> 4;
             int chunkZ = candidate.z() >> 4;
             if (!world.isChunkLoaded(chunkX, chunkZ)) {
                 if (!warnedUnloadedChunk) {
-                    owner.sendMessage(Component.text("目標區塊未載入，已自動暫停" + label + "任務。", NamedTextColor.YELLOW));
+                    owner.sendMessage(Component.text("目標區塊未載入，已自動暫停" + job.getLabel() + "任務。", NamedTextColor.YELLOW));
                     warnedUnloadedChunk = true;
                 }
+                job.setPaused(true);
                 bot.setPaused(true);
                 return null;
             }
@@ -223,7 +259,7 @@ public class FillAction implements BotTask {
             Material desired = candidate.material();
 
             if (desired.isAir() ? current.isAir() : current == desired) {
-                index++;
+                job.advanceIndex();
                 continue;
             }
             return candidate;
@@ -231,45 +267,15 @@ public class FillAction implements BotTask {
         return null;
     }
 
-    private boolean consumeOneFromInventory(ItemStack[] inventory, Material material) {
-        for (int i = 0; i < inventory.length; i++) {
-            ItemStack item = inventory[i];
-            if (item == null || item.getType() != material || item.getAmount() <= 0) {
-                continue;
-            }
-            if (item.getAmount() <= 1) {
-                inventory[i] = null;
-            } else {
-                item.setAmount(item.getAmount() - 1);
-            }
-            return true;
+    private void warnNoPermission(Player owner) {
+        if (!warnedPermission) {
+            owner.sendMessage(Component.text("偵測到無領地或世界保護權限，隨從將跳過受保護的方塊。", NamedTextColor.RED));
+            warnedPermission = true;
         }
-        return false;
-    }
-
-    private int countRemainingOfMaterial(World world, Material material) {
-        int needed = 0;
-        for (int i = index; i < plan.size(); i++) {
-            HouseBlueprint.PlannedBlock p = plan.get(i);
-            if (p.material() != material) {
-                continue;
-            }
-            int chunkX = p.x() >> 4;
-            int chunkZ = p.z() >> 4;
-            if (!world.isChunkLoaded(chunkX, chunkZ)
-                    || world.getBlockAt(p.x(), p.y(), p.z()).getType() != material) {
-                needed++;
-            }
-        }
-        return needed;
-    }
-
-    private Location findSafeStandLocation(Location blockCenter) {
-        return blockCenter.clone().add(0, 1.0, 0);
     }
 
     private void savePeriodically() {
-        if (placedCount % SAVE_EVERY_BLOCKS == 0) {
+        if (job.getPlacedCount() % SAVE_EVERY_BLOCKS == 0) {
             botManager.saveAll();
         }
     }
@@ -277,9 +283,14 @@ public class FillAction implements BotTask {
     @Override
     public void stop(BotInstance bot) {
         Villager villager = bot.getEntity();
+        Player owner = Bukkit.getPlayer(bot.getOwnerUuid());
+        mover.cleanupAll(bot, owner, botManager.getCoreProtect(), botManager.getProtection());
         if (villager != null) {
             villager.getPathfinder().stopPathfinding();
             adapter.setMainHandItem(villager, null);
+        }
+        if (!job.isCompleted()) {
+            job.setPaused(true);
         }
         botManager.saveAll();
     }
@@ -291,6 +302,6 @@ public class FillAction implements BotTask {
 
     @Override
     public String getStatusText() {
-        return label + "中（" + placedCount + "/" + plan.size() + "）";
+        return job.getLabel() + "中（" + job.formatProgress() + "）";
     }
 }

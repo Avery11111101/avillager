@@ -1,0 +1,217 @@
+package com.avery.avillager.compat;
+
+import org.bukkit.Bukkit;
+import org.bukkit.Location;
+import org.bukkit.Material;
+import org.bukkit.block.Block;
+import org.bukkit.block.BlockState;
+import org.bukkit.entity.Player;
+import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.block.BlockPlaceEvent;
+import org.bukkit.inventory.EquipmentSlot;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.plugin.Plugin;
+
+import java.lang.reflect.Method;
+import java.util.logging.Logger;
+
+/**
+ * 領地與世界保護權限檢查橋接層：
+ * 先依序驗證「擁有者玩家」是否具備破壞/放置權限，再限制村民能否執行動作。
+ * 支援 WorldGuard、Residence（純反射軟相依）與可選的 Bukkit 事件模擬檢查。
+ */
+public final class RegionProtectionBridge {
+
+    private final Logger logger;
+    private boolean worldGuardAvailable;
+    private Object worldGuardPlugin;
+    private Method wgCreateQuery;
+    private Method wgTestPlace;
+    private Method wgTestBreak;
+
+    private boolean residenceAvailable;
+    private Object residenceManager;
+    private Method resGetByLoc;
+    private Method resGetPermissions;
+
+    private boolean checkBukkitEvents;
+
+    public RegionProtectionBridge(Logger logger, boolean checkBukkitEvents) {
+        this.logger = logger;
+        this.checkBukkitEvents = checkBukkitEvents;
+        hookWorldGuard();
+        hookResidence();
+    }
+
+    public void setCheckBukkitEvents(boolean checkBukkitEvents) {
+        this.checkBukkitEvents = checkBukkitEvents;
+    }
+
+    private void hookWorldGuard() {
+        Plugin wg = Bukkit.getPluginManager().getPlugin("WorldGuard");
+        if (wg == null || !wg.isEnabled()) {
+            return;
+        }
+        try {
+            this.worldGuardPlugin = wg;
+            this.wgCreateQuery = wg.getClass().getMethod("createProtectionQuery");
+            Object query = wgCreateQuery.invoke(wg);
+            this.wgTestPlace = query.getClass().getMethod("testBlockPlace", Player.class, Block.class);
+            this.wgTestBreak = query.getClass().getMethod("testBlockBreak", Player.class, Block.class);
+            this.worldGuardAvailable = true;
+            if (logger != null) {
+                logger.info("已成功掛鉤 WorldGuard 區域權限檢查。");
+            }
+        } catch (ReflectiveOperationException ex) {
+            this.worldGuardAvailable = false;
+            if (logger != null) {
+                logger.warning("WorldGuard 掛鉤失敗：" + ex.getMessage());
+            }
+        }
+    }
+
+    private void hookResidence() {
+        Plugin res = Bukkit.getPluginManager().getPlugin("Residence");
+        if (res == null || !res.isEnabled()) {
+            return;
+        }
+        try {
+            Method getManager = res.getClass().getMethod("getResidenceManager");
+            Object manager = getManager.invoke(res);
+            if (manager == null) {
+                return;
+            }
+            this.residenceManager = manager;
+            this.resGetByLoc = manager.getClass().getMethod("getByLoc", Location.class);
+            this.residenceAvailable = true;
+            if (logger != null) {
+                logger.info("已成功掛鉤 Residence 領地權限檢查。");
+            }
+        } catch (ReflectiveOperationException ex) {
+            this.residenceAvailable = false;
+            if (logger != null) {
+                logger.warning("Residence 掛鉤失敗：" + ex.getMessage());
+            }
+        }
+    }
+
+    /**
+     * 檢查擁有者是否允許在目標方塊執行「破壞」。
+     */
+    public boolean canBreak(Player owner, Block block) {
+        if (owner == null || block == null) {
+            return false;
+        }
+        if (owner.isOp() || owner.hasPermission("avillager.admin")) {
+            return true;
+        }
+        if (!checkWorldGuard(owner, block, false)) {
+            return false;
+        }
+        if (!checkResidence(owner, block.getLocation(), "destroy", "build")) {
+            return false;
+        }
+        if (checkBukkitEvents) {
+            BlockBreakEvent event = new BlockBreakEvent(block, owner);
+            event.setDropItems(false);
+            event.setExpToDrop(0);
+            Bukkit.getPluginManager().callEvent(event);
+            if (event.isCancelled()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * 檢查擁有者是否允許在目標方塊執行「放置」。
+     */
+    public boolean canPlace(Player owner, Block block, Material material) {
+        if (owner == null || block == null) {
+            return false;
+        }
+        if (owner.isOp() || owner.hasPermission("avillager.admin")) {
+            return true;
+        }
+        if (!checkWorldGuard(owner, block, true)) {
+            return false;
+        }
+        if (!checkResidence(owner, block.getLocation(), "place", "build")) {
+            return false;
+        }
+        if (checkBukkitEvents) {
+            BlockState replacedState = block.getState();
+            ItemStack itemInHand = new ItemStack((material == null || material.isAir()) ? Material.STONE : material);
+            BlockPlaceEvent event = new BlockPlaceEvent(
+                    block,
+                    replacedState,
+                    block.getRelative(0, -1, 0),
+                    itemInHand,
+                    owner,
+                    true,
+                    EquipmentSlot.HAND
+            );
+            Bukkit.getPluginManager().callEvent(event);
+            if (event.isCancelled()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean checkWorldGuard(Player owner, Block block, boolean place) {
+        if (!worldGuardAvailable) {
+            return true;
+        }
+        try {
+            Object query = wgCreateQuery.invoke(worldGuardPlugin);
+            Object allowed = place
+                    ? wgTestPlace.invoke(query, owner, block)
+                    : wgTestBreak.invoke(query, owner, block);
+            return Boolean.TRUE.equals(allowed);
+        } catch (ReflectiveOperationException ignored) {
+            return true;
+        }
+    }
+
+    private boolean checkResidence(Player owner, Location location, String primaryFlag, String fallbackFlag) {
+        if (!residenceAvailable) {
+            return true;
+        }
+        try {
+            Object claimedResidence = resGetByLoc.invoke(residenceManager, location);
+            if (claimedResidence == null) {
+                return true;
+            }
+            if (resGetPermissions == null) {
+                resGetPermissions = claimedResidence.getClass().getMethod("getPermissions");
+            }
+            Object perms = resGetPermissions.invoke(claimedResidence);
+            if (perms == null) {
+                return true;
+            }
+            Method playerHasStr = findPlayerHasStringMethod(perms.getClass());
+            if (playerHasStr != null) {
+                Boolean primary = (Boolean) playerHasStr.invoke(perms, owner, primaryFlag, true);
+                if (Boolean.FALSE.equals(primary)) {
+                    return false;
+                }
+                Boolean fallback = (Boolean) playerHasStr.invoke(perms, owner, fallbackFlag, true);
+                if (Boolean.FALSE.equals(fallback)) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (ReflectiveOperationException ignored) {
+            return true;
+        }
+    }
+
+    private Method findPlayerHasStringMethod(Class<?> permsClass) {
+        try {
+            return permsClass.getMethod("playerHas", Player.class, String.class, boolean.class);
+        } catch (NoSuchMethodException ignored) {
+            return null;
+        }
+    }
+}

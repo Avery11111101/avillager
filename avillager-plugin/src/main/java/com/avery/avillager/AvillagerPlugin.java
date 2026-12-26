@@ -1,5 +1,6 @@
 package com.avery.avillager;
 
+import com.avery.avillager.ai.DiscordBlueprintService;
 import com.avery.avillager.api.VersionAdapter;
 import com.avery.avillager.command.AvillagerCommand;
 import com.avery.avillager.core.BotManager;
@@ -38,14 +39,16 @@ public final class AvillagerPlugin extends JavaPlugin {
         this.botManager = new BotManager(this, pluginConfig, adapter);
         this.botManager.loadAll();
 
+        DiscordBlueprintService discordService = new DiscordBlueprintService();
+
         // 註冊監聽器
         Bukkit.getPluginManager().registerEvents(new BotProtectionListener(botManager), this);
-        Bukkit.getPluginManager().registerEvents(new GuiListener(botManager), this);
+        Bukkit.getPluginManager().registerEvents(new GuiListener(botManager, discordService), this);
 
         // 註冊主指令 /avillager（別名 /abot）
         PluginCommand command = getCommand("avillager");
         if (command != null) {
-            AvillagerCommand executor = new AvillagerCommand(this, botManager);
+            AvillagerCommand executor = new AvillagerCommand(this, botManager, discordService);
             command.setExecutor(executor);
             command.setTabCompleter(executor);
         }
