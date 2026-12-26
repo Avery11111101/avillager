@@ -2,6 +2,7 @@ package com.avery.avillager.core;
 
 import com.avery.avillager.api.DropPolicy;
 import com.avery.avillager.api.InventoryMode;
+import com.avery.avillager.i18n.LanguageManager;
 import com.avery.avillager.updater.UpdateChannel;
 import org.bukkit.configuration.file.FileConfiguration;
 
@@ -10,6 +11,7 @@ import org.bukkit.configuration.file.FileConfiguration;
  */
 public class PluginConfig {
 
+    private String language = LanguageManager.DEFAULT_LANGUAGE;
     private int maxBotsPerPlayer = 1;
     private int inventorySize = 27;
     private InventoryMode defaultInventoryMode = InventoryMode.SHARED;
@@ -48,6 +50,9 @@ public class PluginConfig {
     private long updaterMaxDownloadBytes = 52_428_800L;
 
     public void reload(FileConfiguration config) {
+        this.language = LanguageManager.normalizeLanguageCode(
+                config.getString("language", LanguageManager.DEFAULT_LANGUAGE)
+        );
         this.maxBotsPerPlayer = Math.max(1, config.getInt("max-bots-per-player", 1));
         int rawSize = config.getInt("inventory-size", 27);
         this.inventorySize = (rawSize == 54) ? 54 : 27;
@@ -87,6 +92,7 @@ public class PluginConfig {
         this.updaterMaxDownloadBytes = Math.max(1024L * 1024L, config.getLong("updater.max-download-bytes", 52_428_800L));
     }
 
+    public String getLanguage() { return language; }
     public int getMaxBotsPerPlayer() { return maxBotsPerPlayer; }
     public int getInventorySize() { return inventorySize; }
     public InventoryMode getDefaultInventoryMode() { return defaultInventoryMode; }
