@@ -14,8 +14,10 @@ import com.avery.avillager.gui.BotInventoryGui;
 import com.avery.avillager.gui.ControlGui;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
+import org.bukkit.FluidCollisionMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.block.Block;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
@@ -125,23 +127,13 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
             case "pos1" -> {
                 BotInstance bot = requireBot(player);
                 if (bot != null) {
-                    Location loc = player.getLocation().getBlock().getLocation();
-                    bot.setPos1(loc);
-                    player.sendMessage(Component.text(
-                            "已設定選區點 pos1：(" + loc.getBlockX() + ", " + loc.getBlockY() + ", " + loc.getBlockZ() + ")",
-                            NamedTextColor.AQUA
-                    ));
+                    handleSetPosition(player, bot, true, Arrays.copyOfRange(args, 1, args.length));
                 }
             }
             case "pos2" -> {
                 BotInstance bot = requireBot(player);
                 if (bot != null) {
-                    Location loc = player.getLocation().getBlock().getLocation();
-                    bot.setPos2(loc);
-                    player.sendMessage(Component.text(
-                            "已設定選區點 pos2：(" + loc.getBlockX() + ", " + loc.getBlockY() + ", " + loc.getBlockZ() + ")",
-                            NamedTextColor.AQUA
-                    ));
+                    handleSetPosition(player, bot, false, Arrays.copyOfRange(args, 1, args.length));
                 }
             }
             case "mine" -> {
@@ -313,6 +305,57 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
         }
     }
 
+    private void handleSetPosition(Player player, BotInstance bot, boolean isPos1, String[] posArgs) {
+        Location foot = player.getLocation().getBlock().getLocation();
+        PositionArgsParser.ParseResult parsed = PositionArgsParser.parse(
+                posArgs, foot.getBlockX(), foot.getBlockY(), foot.getBlockZ()
+        );
+        if (!parsed.isValid()) {
+            player.sendMessage(Component.text(parsed.errorMessage(), NamedTextColor.RED));
+            return;
+        }
+
+        Location target;
+        String sourceLabel;
+        switch (parsed.mode()) {
+            case FOOT -> {
+                target = foot;
+                sourceLabel = "腳下位置";
+            }
+            case TARGET_BLOCK -> {
+                Block hitBlock = player.getTargetBlockExact(PositionArgsParser.MAX_TARGET_DISTANCE, FluidCollisionMode.NEVER);
+                if (hitBlock == null) {
+                    player.sendMessage(Component.text(
+                            "視線範圍（" + PositionArgsParser.MAX_TARGET_DISTANCE + " 格）內沒有可選取的方塊。",
+                            NamedTextColor.YELLOW
+                    ));
+                    return;
+                }
+                target = hitBlock.getLocation();
+                sourceLabel = "視線方塊";
+            }
+            case COORDINATES -> {
+                target = new Location(player.getWorld(), parsed.x(), parsed.y(), parsed.z());
+                sourceLabel = "指定座標";
+            }
+            default -> {
+                return;
+            }
+        }
+
+        if (isPos1) {
+            bot.setPos1(target);
+        } else {
+            bot.setPos2(target);
+        }
+        String posName = isPos1 ? "pos1" : "pos2";
+        player.sendMessage(Component.text(
+                "已設定選區點 " + posName + "（" + sourceLabel + "）：("
+                        + target.getBlockX() + ", " + target.getBlockY() + ", " + target.getBlockZ() + ")",
+                NamedTextColor.AQUA
+        ));
+    }
+
     private BotInstance requireBot(Player player) {
         BotInstance bot = botManager.getPrimaryBot(player.getUniqueId());
         if (bot == null) {
@@ -328,7 +371,7 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage(Component.text("/" + label + " inv - 開啟 27 格背包", NamedTextColor.GRAY));
         sender.sendMessage(Component.text("/" + label + " follow - 跟隨並護衛玩家", NamedTextColor.GRAY));
         sender.sendMessage(Component.text("/" + label + " stop / resume - 停止待命或繼續任務", NamedTextColor.GRAY));
-        sender.sendMessage(Component.text("/" + label + " pos1 / pos2 - 設定選區端點", NamedTextColor.GRAY));
+        sender.sendMessage(Component.text("/" + label + " pos1 / pos2 [h... | <x> <y> <z>] - 設定選區端點（腳下/視線方塊/座標）", NamedTextColor.GRAY));
         sender.sendMessage(Component.text("/" + label + " mine [方塊] - 挖掘選區內方塊", NamedTextColor.GRAY));
         sender.sendMessage(Component.text("/" + label + " fill <方塊> - 填充選區", NamedTextColor.GRAY));
         sender.sendMessage(Component.text("/" + label + " house [style] [w] [d] [h] [roof] [mat] - 蓋房範本", NamedTextColor.GRAY));
@@ -360,6 +403,39 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                 completions.addAll(Arrays.asList("survival", "creative"));
             } else if (args[0].equalsIgnoreCase("summon")) {
                 completions.add("survival");
+            }
+        } else if (args.length >= 2 && (args[0].equalsIgnoreCase("pos1") || args[0].equalsIgnoreCase("pos2"))) {
+            if (args.length == 2) {
+                String prefix = args[1].toLowerCase(Locale.ROOT);
+                for (String opt : Arrays.asList("hit", "here", "~")) {
+                    if (opt.startsWith(prefix)) {
+                        completions.add(opt);
+                    }
+                }
+                if (sender instanceof Player player) {
+                    String xStr = String.valueOf(player.getLocation().getBlockX());
+                    if (xStr.startsWith(prefix)) {
+                        completions.add(xStr);
+                    }
+                }
+            } else if (!args[1].toLowerCase(Locale.ROOT).startsWith("h")) {
+                String prefix = args[args.length - 1];
+                if ("~".startsWith(prefix)) {
+                    completions.add("~");
+                }
+                if (sender instanceof Player player) {
+                    if (args.length == 3) {
+                        String yStr = String.valueOf(player.getLocation().getBlockY());
+                        if (yStr.startsWith(prefix)) {
+                            completions.add(yStr);
+                        }
+                    } else if (args.length == 4) {
+                        String zStr = String.valueOf(player.getLocation().getBlockZ());
+                        if (zStr.startsWith(prefix)) {
+                            completions.add(zStr);
+                        }
+                    }
+                }
             }
         } else if (args.length == 2 && (args[0].equalsIgnoreCase("mine") || args[0].equalsIgnoreCase("fill"))) {
             String prefix = args[1].toLowerCase(Locale.ROOT);

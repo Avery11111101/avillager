@@ -36,6 +36,7 @@ public class BotManager {
 
     private final Map<UUID, BotInstance> botsById = new HashMap<>();
     private final Map<UUID, List<UUID>> botsByOwner = new HashMap<>();
+    private int tickCounter = 0;
 
     public BotManager(JavaPlugin plugin, PluginConfig config, VersionAdapter adapter) {
         this.plugin = plugin;
@@ -167,7 +168,18 @@ public class BotManager {
     }
 
     public void tickAll() {
+        tickCounter++;
+        boolean refreshVanillaState = (tickCounter % 20 == 0);
         for (BotInstance bot : botsById.values()) {
+            Villager villager = bot.getEntity();
+            if (villager != null) {
+                if (villager.isSleeping()) {
+                    villager.wakeup();
+                }
+                if (refreshVanillaState) {
+                    adapter.clearVanillaGoals(villager);
+                }
+            }
             bot.tick();
         }
     }

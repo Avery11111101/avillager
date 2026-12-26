@@ -4,11 +4,12 @@ import com.avery.avillager.api.BotMode;
 import com.avery.avillager.api.DropPolicy;
 import com.avery.avillager.api.VersionAdapter;
 import org.bukkit.Bukkit;
-import org.bukkit.GameRule;
+import org.bukkit.GameRules;
 import org.bukkit.NamespacedKey;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.entity.Villager;
+import org.bukkit.entity.memory.MemoryKey;
 import org.bukkit.inventory.EntityEquipment;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.persistence.PersistentDataContainer;
@@ -53,7 +54,16 @@ public class AdapterV26_4 implements VersionAdapter {
 
     @Override
     public void clearVanillaGoals(Villager villager) {
+        // 移除原版 Goal，並清除 Brain 尋床/工作站/聚會記憶與刷新睡眠時間，保留 Pathfinder 移動能力
         Bukkit.getMobGoals().removeAllGoals(villager);
+        villager.setMemory(MemoryKey.HOME, null);
+        villager.setMemory(MemoryKey.JOB_SITE, null);
+        villager.setMemory(MemoryKey.POTENTIAL_JOB_SITE, null);
+        villager.setMemory(MemoryKey.MEETING_POINT, null);
+        villager.setMemory(MemoryKey.LAST_SLEPT, villager.getWorld().getFullTime());
+        if (villager.isSleeping()) {
+            villager.wakeup();
+        }
     }
 
     @Override
@@ -66,7 +76,7 @@ public class AdapterV26_4 implements VersionAdapter {
 
     @Override
     public boolean shouldDropInventoryOnDeath(World world, DropPolicy policy) {
-        Boolean keepInventory = world.getGameRuleValue(GameRule.KEEP_INVENTORY);
+        Boolean keepInventory = world.getGameRuleValue(GameRules.KEEP_INVENTORY);
         return policy.shouldDrop(Boolean.TRUE.equals(keepInventory));
     }
 

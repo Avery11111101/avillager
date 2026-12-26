@@ -37,7 +37,7 @@
 | `/avillager follow` | 切換為跟隨護衛模式 | `avillager.use` |
 | `/avillager stop` | 停止當前任務並待命 | `avillager.use` |
 | `/avillager resume` | 繼續已暫停的任務（例如缺料補貨後） | `avillager.use` |
-| `/avillager pos1` / `pos2` | 設定選區端點 | `avillager.use` |
+| `/avillager pos1` / `pos2` `[h... \| <x> <y> <z>]` | 設定選區端點（腳下／視線方塊／指定或相對座標） | `avillager.use` |
 | `/avillager mine [方塊]` | 挖掘選區內全部或指定方塊 | `avillager.use` |
 | `/avillager fill <方塊>` | 以背包對應方塊填充選區 | `avillager.use` |
 | `/avillager house [樣式] [寬] [深] [高] [屋頂] [材質]` | 依參數建造房屋範本 | `avillager.use` |
@@ -66,6 +66,8 @@ mvn -B package -Pmc26_4_1 -pl avillager-plugin -am -DskipTests
 ## 更新日誌 (Changelog)
 
 ### v0.1.0（Phase 3 & Phase 4）
+- 修復村民於夜晚自行跑去睡覺的問題：清除原版 Brain 記憶（`HOME`、`JOB_SITE`、`POTENTIAL_JOB_SITE`、`MEETING_POINT`）、刷新 `LAST_SLEPT`，並於排程即時喚醒誤睡的隨從。
+- 強化 `/avillager pos1` / `pos2` 指令：支援無參數（腳下）、附帶 `h...`（如 `h`、`hit`、`here` 選取玩家看著的方塊，最遠 120 格）、以及直接輸入座標 `<x> <y> <z>`（支援 `~` 相對座標）與對應 Tab 補全。
 - 新增 `FillAction` 逐格填充／建築放置任務（支援缺料自動暫停提醒、`/avillager resume` 繼續、創造模式免耗材）。
 - 新增 `HouseBlueprint` 參數化房屋生成器（支援斜頂 `gable` 與平頂 `flat`、地板、牆柱、正門與窗戶）。
 - 新增 `PromptExporter`（Adventure `ClickEvent.copyToClipboard` 一鍵複製提示詞，含座標、選區與背包摘要）。
