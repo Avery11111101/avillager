@@ -4,7 +4,7 @@ import com.avery.avillager.api.BotMode;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.entity.Entity;
-import org.bukkit.entity.Villager;
+import org.bukkit.entity.LivingEntity;
 import org.bukkit.inventory.ItemStack;
 
 import java.util.UUID;
@@ -18,6 +18,7 @@ public class BotInstance {
     private final UUID ownerUuid;
     private int botNumber;
     private String nickname;
+    private String skinName;
     private UUID entityUuid;
     private BotMode mode;
     private ItemStack[] inventoryContents;
@@ -54,6 +55,11 @@ public class BotInstance {
     public String getNickname() { return nickname; }
     public void setNickname(String nickname) {
         this.nickname = (nickname == null || nickname.isBlank()) ? null : nickname.trim();
+    }
+
+    public String getSkinName() { return skinName; }
+    public void setSkinName(String skinName) {
+        this.skinName = (skinName == null || skinName.isBlank()) ? null : skinName.trim();
     }
 
     public String getShortLabel() {
@@ -122,12 +128,12 @@ public class BotInstance {
         return (currentTask == null) ? "待命中" : currentTask.getStatusText();
     }
 
-    public Villager getEntity() {
+    public LivingEntity getEntity() {
         if (entityUuid == null) {
             return null;
         }
         Entity entity = Bukkit.getEntity(entityUuid);
-        return (entity instanceof Villager villager && villager.isValid()) ? villager : null;
+        return (entity instanceof LivingEntity living && living.isValid()) ? living : null;
     }
 
     public void recordThreat(UUID attackerUuid, long durationMillis) {
