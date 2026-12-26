@@ -1,0 +1,86 @@
+package com.avery.avillager.gui;
+
+import com.avery.avillager.actions.FollowAction;
+import com.avery.avillager.api.BotMode;
+import com.avery.avillager.core.BotInstance;
+import com.avery.avillager.core.BotManager;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
+import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryCloseEvent;
+import org.bukkit.inventory.InventoryHolder;
+
+/**
+ * 處理控制面板與隨從背包 GUI 的點擊與關閉存檔事件。
+ */
+public class GuiListener implements Listener {
+
+    private final BotManager botManager;
+
+    public GuiListener(BotManager botManager) {
+        this.botManager = botManager;
+    }
+
+    @EventHandler
+    public void onInventoryClick(InventoryClickEvent event) {
+        InventoryHolder holder = event.getInventory().getHolder();
+        if (!(holder instanceof ControlGui controlGui)) {
+            return;
+        }
+        event.setCancelled(true);
+
+        if (!(event.getWhoClicked() instanceof Player player)) {
+            return;
+        }
+        BotInstance bot = controlGui.getBot();
+        if (!botManager.canAccess(player, bot)) {
+            player.closeInventory();
+            player.sendMessage(Component.text("你沒有權限操作這隻隨從。", NamedTextColor.RED));
+            return;
+        }
+
+        switch (event.getRawSlot()) {
+            case ControlGui.SLOT_FOLLOW -> {
+                bot.setTask(new FollowAction(botManager.getConfig()));
+                player.sendMessage(Component.text("隨從已開始跟隨並護衛你。", NamedTextColor.GREEN));
+                player.closeInventory();
+            }
+            case ControlGui.SLOT_STOP -> {
+                bot.setTask(null);
+                player.sendMessage(Component.text("隨從已停止並原地待命。", NamedTextColor.YELLOW));
+                player.closeInventory();
+            }
+            case ControlGui.SLOT_INVENTORY -> BotInventoryGui.open(player, bot, botManager.getConfig().getInventorySize());
+            case ControlGui.SLOT_MODE -> {
+                if (!player.hasPermission(BotManager.ADMIN_PERMISSION)) {
+                    player.sendMessage(Component.text("只有管理員可以切換創造模式。", NamedTextColor.RED));
+                    return;
+                }
+                BotMode next = (bot.getMode() == BotMode.CREATIVE) ? BotMode.SURVIVAL : BotMode.CREATIVE;
+                botManager.updateBotMode(bot, next, player);
+                ControlGui.open(player, bot);
+            }
+            case ControlGui.SLOT_DISMISS -> {
+                botManager.dismissBot(bot);
+                player.sendMessage(Component.text("已收回隨從。", NamedTextColor.GRAY));
+                player.closeInventory();
+            }
+            default -> {
+                // 忽略其他格位
+            }
+        }
+    }
+
+    @EventHandler
+    public void onInventoryClose(InventoryCloseEvent event) {
+        InventoryHolder holder = event.getInventory().getHolder();
+        if (holder instanceof BotInventoryGui invGui) {
+            BotInstance bot = invGui.getBot();
+            bot.setInventoryContents(event.getInventory().getContents(), botManager.getConfig().getInventorySize());
+            botManager.saveAll();
+        }
+    }
+}

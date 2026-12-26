@@ -1,0 +1,21 @@
+name: avillager
+version: '${project.version}'
+main: com.avery.avillager.AvillagerPlugin
+api-version: '26.3'
+description: 聰明的村名 - 支援 Paper 26.3 / 26.4 / 26.4.1 的 AI 村民隨從插件
+author: Avery
+
+commands:
+  avillager:
+    description: 聰明的村名主指令
+    aliases: [abot]
+    usage: /<command> <summon|gui|inv|follow|stop|dismiss|mode|reload>
+    permission: avillager.use
+
+permissions:
+  avillager.use:
+    description: 允許玩家使用聰明的村名基礎功能
+    default: true
+  avillager.admin:
+    description: 允許管理員管理所有隨從、切換創造模式與重載設定
+    default: op
