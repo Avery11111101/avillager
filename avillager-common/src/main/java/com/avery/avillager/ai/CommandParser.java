@@ -17,6 +17,7 @@ public final class CommandParser {
     public enum CommandType {
         FOLLOW,
         STOP,
+        PICKUP,
         MINE,
         FILL,
         HOUSE,
@@ -76,6 +77,9 @@ public final class CommandParser {
             );
             case "STOP" -> new ParsedCommand(
                     CommandType.STOP, null, null, 0, 0, 0, null, rawInput, null
+            );
+            case "PICKUP" -> new ParsedCommand(
+                    CommandType.PICKUP, null, null, 0, 0, 0, null, rawInput, null
             );
             case "MINE" -> parseMine(tokens, rawInput);
             case "FILL" -> parseFill(tokens, rawInput);
