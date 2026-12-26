@@ -62,15 +62,33 @@ public final class VillagerMover {
             BlockData originalData,
             boolean consumedFromInventory
     ) {
+        public boolean samePosition(ScaffoldBlock other) {
+            return other != null
+                    && worldUuid.equals(other.worldUuid)
+                    && x == other.x
+                    && y == other.y
+                    && z == other.z;
+        }
     }
 
     public record StepOffset(int dx, int dz) {
+    }
+
+    /**
+     * 讓外部（例如 {@link FillAction}）標記「這個座標本來就應該保留該材質（例如藍圖本身就需要泥土）」，
+     * 避免回收暫時墊腳泥土時誤把真正要放的藍圖方塊還原掉。
+     */
+    @FunctionalInterface
+    public interface KeepBlockChecker {
+        boolean shouldKeep(UUID worldUuid, int x, int y, int z, Material material);
     }
 
     private final Deque<ScaffoldBlock> placedScaffolds = new ArrayDeque<>();
     private final boolean allowFreeScaffold;
     private final boolean keepScaffoldsUntilCleanup;
     private final int maxActiveScaffolds;
+    private KeepBlockChecker keepBlockChecker;
+    private boolean persistScaffoldsInManager = false;
 
     private Location lastPosition = null;
     private Location lastTarget = null;
@@ -80,6 +98,10 @@ public final class VillagerMover {
     private int scaffoldCooldown = 0;
     private int pathfindPauseTicks = 0;
     private int repathCooldown = 0;
+    private List<BaritonePathfinder.PathStep> currentPath = List.of();
+    private int pathIndex = 0;
+    private int pathReplanCooldown = 0;
+    private int stepStuckTicks = 0;
 
     public VillagerMover(boolean allowFreeScaffold) {
         this(allowFreeScaffold, false);
@@ -89,6 +111,14 @@ public final class VillagerMover {
         this.allowFreeScaffold = allowFreeScaffold;
         this.keepScaffoldsUntilCleanup = keepScaffoldsUntilCleanup;
         this.maxActiveScaffolds = keepScaffoldsUntilCleanup ? MAX_ACTIVE_BUILD_SCAFFOLDS : MAX_ACTIVE_SCAFFOLDS;
+    }
+
+    public void setKeepBlockChecker(KeepBlockChecker keepBlockChecker) {
+        this.keepBlockChecker = keepBlockChecker;
+    }
+
+    public void setPersistScaffoldsInManager(boolean persistScaffoldsInManager) {
+        this.persistScaffoldsInManager = persistScaffoldsInManager;
     }
 
     /**
@@ -183,6 +213,9 @@ public final class VillagerMover {
         if (repathCooldown > 0) {
             repathCooldown--;
         }
+        if (pathReplanCooldown > 0) {
+            pathReplanCooldown--;
+        }
 
         Location current = villager.getLocation();
         double distSq = current.distanceSquared(targetCenter);
@@ -192,7 +225,7 @@ public final class VillagerMover {
             return true;
         }
 
-        // 切換到新目標時重設距離進度追蹤
+        // 切換到新目標時重設距離進度追蹤與尋路快取
         if (lastTarget == null || !lastTarget.getWorld().equals(targetCenter.getWorld())
                 || lastTarget.distanceSquared(targetCenter) > TARGET_CHANGE_DIST_SQ) {
             lastTarget = targetCenter.clone();
@@ -201,11 +234,31 @@ public final class VillagerMover {
             stuckTicks = 0;
             lastPosition = current.clone();
             repathCooldown = 0;
+            currentPath = List.of();
+            pathIndex = 0;
+            pathReplanCooldown = 0;
+            stepStuckTicks = 0;
         }
 
         // 高空作業防摔：若腳下懸空且即將下墜，立刻在腳下補墊腳方塊並歸零摔落距離
         if (keepScaffoldsUntilCleanup && ensureFootingSafety(bot, owner, villager, targetCenter, botManager, coreProtect, protection)) {
             scaffoldCooldown = Math.max(scaffoldCooldown, 2);
+        }
+
+        // 優先使用借鏡 Baritone 的 3D A* 尋路（避開網格空隙、繞牆、自動規劃搭橋與墊柱）
+        if (pathfindPauseTicks <= 0) {
+            if (followBaritonePath(bot, owner, villager, current, targetCenter, reach, speed, botManager, coreProtect, protection)) {
+                if (lastPosition != null && lastPosition.getWorld().equals(current.getWorld())
+                        && lastPosition.distanceSquared(current) >= MIN_PROGRESS_DIST_SQ) {
+                    stuckTicks = 0;
+                    lastPosition = current.clone();
+                }
+                if (distSq + 0.15 < bestDistSq) {
+                    bestDistSq = distSq;
+                    noProgressTicks = 0;
+                }
+                return false;
+            }
         }
 
         // 高空施工目標在正上方附近時，主動墊腳爬升，不必等卡住繞圈
@@ -434,6 +487,185 @@ public final class VillagerMover {
         return lower.isPassable() && upper.isPassable();
     }
 
+    /**
+     * 執行 Baritone 風格的 3D A* 路徑規劃與單步移動；若已成功驅動本 tick 移動則回傳 true。
+     */
+    private boolean followBaritonePath(
+            BotInstance bot,
+            Player owner,
+            LivingEntity villager,
+            Location current,
+            Location targetCenter,
+            double reach,
+            double speed,
+            BotManager botManager,
+            CoreProtectBridge coreProtect,
+            RegionProtectionBridge protection
+    ) {
+        World world = villager.getWorld();
+        if ((currentPath.isEmpty() || pathIndex >= currentPath.size()) && pathReplanCooldown <= 0) {
+            BaritonePathfinder.BlockPos start = new BaritonePathfinder.BlockPos(
+                    current.getBlockX(), current.getBlockY(), current.getBlockZ()
+            );
+            boolean allowScaffold = bot.getMode() == BotMode.CREATIVE || allowFreeScaffold
+                    || hasAnyScaffoldMaterial(bot, botManager);
+            BaritonePathfinder.WorldQuery query = createWorldQuery(world, owner, protection);
+            currentPath = BaritonePathfinder.findPath(
+                    start,
+                    targetCenter.getX(),
+                    targetCenter.getY(),
+                    targetCenter.getZ(),
+                    Math.max(1.5, reach - 0.3),
+                    query,
+                    BaritonePathfinder.PathOptions.defaultBuild(allowScaffold)
+            );
+            pathIndex = 0;
+            stepStuckTicks = 0;
+            pathReplanCooldown = currentPath.isEmpty() ? 16 : 8;
+        }
+
+        if (currentPath.isEmpty() || pathIndex >= currentPath.size()) {
+            return false;
+        }
+
+        BaritonePathfinder.PathStep step = currentPath.get(pathIndex);
+        Location waypoint = new Location(world, step.x() + 0.5, step.y(), step.z() + 0.5);
+
+        // 若需要暫時墊腳／搭橋，先在指定位置放置暫時方塊（記錄原始 BlockData 供事後還原）
+        if (step.needsScaffold()) {
+            if (scaffoldCooldown > 0) {
+                return true;
+            }
+            if (placedScaffolds.size() >= maxActiveScaffolds) {
+                cleanupOldestScaffold(bot, owner, botManager, coreProtect, protection);
+            }
+            Block scaffoldBlock = world.getBlockAt(step.scaffoldX(), step.scaffoldY(), step.scaffoldZ());
+            if (!scaffoldBlock.getType().isSolid() && isReplaceable(scaffoldBlock)) {
+                if (!canPlaceScaffold(owner, scaffoldBlock, protection)
+                        || !placeScaffold(bot, owner, villager, scaffoldBlock, botManager, coreProtect)) {
+                    currentPath = List.of();
+                    pathReplanCooldown = 10;
+                    return false;
+                }
+                scaffoldCooldown = Math.max(2, SCAFFOLD_COOLDOWN_TICKS / 2);
+            }
+            if (step.type() == BaritonePathfinder.StepType.PILLAR) {
+                liftVillagerOntoBlock(villager, step.x(), step.y(), step.z());
+                pathIndex++;
+                stepStuckTicks = 0;
+                return true;
+            }
+        }
+
+        double horizDistSq = square(current.getX() - waypoint.getX()) + square(current.getZ() - waypoint.getZ());
+        double dy = Math.abs(current.getY() - waypoint.getY());
+        if (horizDistSq <= 0.30 && dy <= 0.85) {
+            pathIndex++;
+            stepStuckTicks = 0;
+            if (pathIndex >= currentPath.size()) {
+                return false;
+            }
+            step = currentPath.get(pathIndex);
+            waypoint = new Location(world, step.x() + 0.5, step.y(), step.z() + 0.5);
+        }
+
+        if (step.type() == BaritonePathfinder.StepType.ASCEND && horizDistSq <= 1.9 && step.y() > current.getY() + 0.3) {
+            if (hasVillagerHeadroom(world, step.x(), step.y(), step.z())) {
+                villager.setVelocity(new Vector(
+                        (waypoint.getX() - current.getX()) * 0.25,
+                        0.42,
+                        (waypoint.getZ() - current.getZ()) * 0.25
+                ));
+                stepStuckTicks++;
+                if (stepStuckTicks >= 16) {
+                    liftVillagerOntoBlock(villager, step.x(), step.y(), step.z());
+                    pathIndex++;
+                    stepStuckTicks = 0;
+                }
+                return true;
+            }
+        }
+
+        BotNavigator.moveToward(villager, waypoint, speed);
+        stepStuckTicks++;
+        if (stepStuckTicks >= 22) {
+            // 單步卡太久，立即放棄舊路徑重新規劃
+            currentPath = List.of();
+            pathIndex = 0;
+            pathReplanCooldown = 0;
+            stepStuckTicks = 0;
+            return false;
+        }
+        return true;
+    }
+
+    private BaritonePathfinder.WorldQuery createWorldQuery(
+            World world,
+            Player owner,
+            RegionProtectionBridge protection
+    ) {
+        return new BaritonePathfinder.WorldQuery() {
+            @Override
+            public boolean isPassable(int x, int y, int z) {
+                if (!world.isChunkLoaded(x >> 4, z >> 4)) {
+                    return false;
+                }
+                return world.getBlockAt(x, y, z).isPassable();
+            }
+
+            @Override
+            public boolean isSolidSupport(int x, int y, int z) {
+                if (!world.isChunkLoaded(x >> 4, z >> 4)) {
+                    return false;
+                }
+                Block b = world.getBlockAt(x, y, z);
+                return !b.isPassable() && !b.isLiquid();
+            }
+
+            @Override
+            public boolean isLiquid(int x, int y, int z) {
+                if (!world.isChunkLoaded(x >> 4, z >> 4)) {
+                    return false;
+                }
+                return world.getBlockAt(x, y, z).isLiquid();
+            }
+
+            @Override
+            public boolean isReplaceableForScaffold(int x, int y, int z) {
+                if (!world.isChunkLoaded(x >> 4, z >> 4)) {
+                    return false;
+                }
+                Block b = world.getBlockAt(x, y, z);
+                return isReplaceable(b) && canPlaceScaffold(owner, b, protection);
+            }
+
+            @Override
+            public boolean isInBounds(int x, int y, int z) {
+                return y >= world.getMinHeight() && y < world.getMaxHeight();
+            }
+        };
+    }
+
+    private boolean hasAnyScaffoldMaterial(BotInstance bot, BotManager botManager) {
+        if (botManager == null || bot == null) {
+            return false;
+        }
+        ItemStack[] inv = botManager.getEffectiveInventory(bot);
+        if (inv == null) {
+            return false;
+        }
+        for (ItemStack item : inv) {
+            if (item != null && item.getAmount() > 0 && PREFERRED_SCAFFOLDS.contains(item.getType())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static double square(double v) {
+        return v * v;
+    }
+
     private void resetProgressTracking() {
         stuckTicks = 0;
         noProgressTicks = 0;
@@ -442,6 +674,10 @@ public final class VillagerMover {
         bestDistSq = Double.MAX_VALUE;
         pathfindPauseTicks = 0;
         repathCooldown = 0;
+        currentPath = List.of();
+        pathIndex = 0;
+        pathReplanCooldown = 0;
+        stepStuckTicks = 0;
     }
 
     private boolean canPlaceScaffold(Player owner, Block block, RegionProtectionBridge protection) {
@@ -492,7 +728,7 @@ public final class VillagerMover {
             coreProtect.logPlacement(owner.getName(), block.getLocation(), chosen, block.getBlockData());
         }
 
-        placedScaffolds.push(new ScaffoldBlock(
+        ScaffoldBlock record = new ScaffoldBlock(
                 block.getWorld().getUID(),
                 block.getX(),
                 block.getY(),
@@ -500,7 +736,11 @@ public final class VillagerMover {
                 chosen,
                 originalData,
                 consumed
-        ));
+        );
+        placedScaffolds.push(record);
+        if (persistScaffoldsInManager && botManager != null) {
+            botManager.recordBuildScaffold(bot.getOwnerUuid(), record);
+        }
         return true;
     }
 
@@ -616,6 +856,16 @@ public final class VillagerMover {
         }
         Block block = world.getBlockAt(s.x(), s.y(), s.z());
         if (block.getType() != s.material()) {
+            if (persistScaffoldsInManager && botManager != null) {
+                botManager.removeBuildScaffold(bot.getOwnerUuid(), s);
+            }
+            return true;
+        }
+        // 若藍圖本身在此座標就需要放置這個材質（例如原版就是泥土），保留它不還原
+        if (keepBlockChecker != null && keepBlockChecker.shouldKeep(s.worldUuid(), s.x(), s.y(), s.z(), s.material())) {
+            if (persistScaffoldsInManager && botManager != null) {
+                botManager.removeBuildScaffold(bot.getOwnerUuid(), s);
+            }
             return true;
         }
         if (protection != null) {
@@ -623,6 +873,9 @@ public final class VillagerMover {
                 return false;
             }
             if (!protection.canBreak(owner, block)) {
+                if (persistScaffoldsInManager && botManager != null) {
+                    botManager.removeBuildScaffold(bot.getOwnerUuid(), s);
+                }
                 return true;
             }
         }
@@ -642,6 +895,9 @@ public final class VillagerMover {
             if (leftover != null && leftover.getAmount() > 0) {
                 world.dropItemNaturally(center, leftover);
             }
+        }
+        if (persistScaffoldsInManager && botManager != null) {
+            botManager.removeBuildScaffold(bot.getOwnerUuid(), s);
         }
         return true;
     }

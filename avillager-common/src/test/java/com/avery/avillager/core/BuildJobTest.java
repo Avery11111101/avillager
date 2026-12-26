@@ -117,4 +117,36 @@ class BuildJobTest {
         int picked = job.pickSpreadCandidate(List.of(1, 2), bot2, 10.5, 20.5, 4.5);
         assertEquals(2, picked);
     }
+
+    @Test
+    void persistsAndRestoresNonContiguousResolvedIndices() {
+        BuildJob original = new BuildJob(
+                UUID.randomUUID(),
+                List.of(
+                        new HouseBlueprint.PlannedBlock(0, 64, 0, Material.OAK_PLANKS),
+                        new HouseBlueprint.PlannedBlock(1, 64, 0, Material.OAK_PLANKS),
+                        new HouseBlueprint.PlannedBlock(2, 64, 0, Material.OAK_PLANKS),
+                        new HouseBlueprint.PlannedBlock(3, 64, 0, Material.OAK_PLANKS),
+                        new HouseBlueprint.PlannedBlock(4, 64, 0, Material.OAK_PLANKS)
+                ),
+                "非連續進度測試"
+        );
+        original.markIndexResolved(0);
+        original.markIndexResolved(2);
+        original.markIndexResolved(4);
+
+        List<Integer> snapshot = original.getResolvedIndicesAfterCursor();
+        assertEquals(List.of(2, 4), snapshot);
+
+        BuildJob restored = new BuildJob(original.getWorldUuid(), original.getPlan(), original.getLabel());
+        restored.setIndex(original.getIndex());
+        restored.restoreResolvedIndices(snapshot);
+
+        assertEquals(1, restored.getIndex());
+        assertTrue(restored.isIndexResolved(0));
+        assertFalse(restored.isIndexResolved(1));
+        assertTrue(restored.isIndexResolved(2));
+        assertFalse(restored.isIndexResolved(3));
+        assertTrue(restored.isIndexResolved(4));
+    }
 }

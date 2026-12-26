@@ -55,6 +55,7 @@ public class BotManager {
     private final Map<UUID, InventoryMode> inventoryModeByOwner = new HashMap<>();
     private final Map<UUID, BuildJob> buildJobByOwner = new HashMap<>();
     private final Map<UUID, Location> buildOriginByOwner = new HashMap<>();
+    private final Map<UUID, List<com.avery.avillager.actions.VillagerMover.ScaffoldBlock>> buildScaffoldsByOwner = new HashMap<>();
     private int tickCounter = 0;
     private boolean dirty = false;
 
@@ -270,10 +271,128 @@ public class BotManager {
             }
             b.setBuildJob(null);
         }
+        cleanupPersistedBuildScaffolds(ownerUuid, Bukkit.getPlayer(ownerUuid), existing);
         if (existing != null) {
             existing.markCompleted();
         }
         saveAll();
+    }
+
+    /**
+     * 記錄建築期間放置的暫時墊腳方塊（例如泥土），支援伺服器重啟後仍能移除並還原原版方塊。
+     */
+    public void recordBuildScaffold(UUID ownerUuid, com.avery.avillager.actions.VillagerMover.ScaffoldBlock scaffold) {
+        if (ownerUuid == null || scaffold == null) {
+            return;
+        }
+        List<com.avery.avillager.actions.VillagerMover.ScaffoldBlock> list =
+                buildScaffoldsByOwner.computeIfAbsent(ownerUuid, k -> new ArrayList<>());
+        for (int i = 0; i < list.size(); i++) {
+            if (list.get(i).samePosition(scaffold)) {
+                list.set(i, scaffold);
+                markDirty();
+                return;
+            }
+        }
+        list.add(scaffold);
+        markDirty();
+    }
+
+    public void removeBuildScaffold(UUID ownerUuid, com.avery.avillager.actions.VillagerMover.ScaffoldBlock scaffold) {
+        if (ownerUuid == null || scaffold == null) {
+            return;
+        }
+        List<com.avery.avillager.actions.VillagerMover.ScaffoldBlock> list = buildScaffoldsByOwner.get(ownerUuid);
+        if (list == null) {
+            return;
+        }
+        if (list.removeIf(existing -> existing.samePosition(scaffold))) {
+            if (list.isEmpty()) {
+                buildScaffoldsByOwner.remove(ownerUuid);
+            }
+            markDirty();
+        }
+    }
+
+    public int getPersistedBuildScaffoldCount(UUID ownerUuid) {
+        List<com.avery.avillager.actions.VillagerMover.ScaffoldBlock> list = buildScaffoldsByOwner.get(ownerUuid);
+        return list == null ? 0 : list.size();
+    }
+
+    /**
+     * 清除並還原該擁有者名下所有持久化的建築暫時墊腳方塊（若區塊未載入則保留待下次載入時清理）。
+     */
+    public void cleanupPersistedBuildScaffolds(Player owner, BuildJob keepJob) {
+        if (owner != null) {
+            cleanupPersistedBuildScaffolds(owner.getUniqueId(), owner, keepJob);
+        }
+    }
+
+    public void cleanupPersistedBuildScaffolds(UUID ownerUuid, Player owner, BuildJob keepJob) {
+        if (ownerUuid == null) {
+            return;
+        }
+        List<com.avery.avillager.actions.VillagerMover.ScaffoldBlock> list = buildScaffoldsByOwner.get(ownerUuid);
+        if (list == null || list.isEmpty()) {
+            return;
+        }
+        List<com.avery.avillager.actions.VillagerMover.ScaffoldBlock> pending = new ArrayList<>();
+        BotInstance returnBot = getPrimaryBot(ownerUuid);
+        // 依 LIFO 順序（由後往前）拆回暫時墊腳方塊
+        for (int i = list.size() - 1; i >= 0; i--) {
+            com.avery.avillager.actions.VillagerMover.ScaffoldBlock s = list.get(i);
+            org.bukkit.World world = Bukkit.getWorld(s.worldUuid());
+            if (world == null || !world.isChunkLoaded(s.x() >> 4, s.z() >> 4)) {
+                pending.add(s);
+                continue;
+            }
+            org.bukkit.block.Block block = world.getBlockAt(s.x(), s.y(), s.z());
+            if (block.getType() != s.material()) {
+                continue;
+            }
+            if (isPlannedBlockMatch(keepJob, s.worldUuid(), s.x(), s.y(), s.z(), s.material())) {
+                continue;
+            }
+            if (protection != null && owner != null && !protection.canBreak(owner, block)) {
+                continue;
+            }
+            org.bukkit.block.data.BlockData oldScaffoldData = block.getBlockData();
+            Location center = block.getLocation().add(0.5, 0.5, 0.5);
+            if (s.originalData() != null) {
+                block.setBlockData(s.originalData(), false);
+            } else {
+                block.setType(Material.AIR, false);
+            }
+            world.playSound(center, oldScaffoldData.getSoundGroup().getBreakSound(), SoundCategory.BLOCKS, 0.6f, 1.1f);
+            if (coreProtect != null && owner != null) {
+                coreProtect.logRemoval(owner.getName(), block.getLocation(), s.material(), oldScaffoldData);
+            }
+            if (s.consumedFromInventory() && returnBot != null) {
+                ItemStack leftover = addItemToBot(returnBot, new ItemStack(s.material()));
+                if (leftover != null && leftover.getAmount() > 0) {
+                    world.dropItemNaturally(center, leftover);
+                }
+            }
+        }
+        if (pending.isEmpty()) {
+            buildScaffoldsByOwner.remove(ownerUuid);
+        } else {
+            Collections.reverse(pending);
+            buildScaffoldsByOwner.put(ownerUuid, pending);
+        }
+        markDirty();
+    }
+
+    private static boolean isPlannedBlockMatch(BuildJob job, UUID worldUuid, int x, int y, int z, Material material) {
+        if (job == null || !job.getWorldUuid().equals(worldUuid)) {
+            return false;
+        }
+        for (com.avery.avillager.actions.HouseBlueprint.PlannedBlock planned : job.getPlan()) {
+            if (planned.x() == x && planned.y() == y && planned.z() == z && planned.material() == material) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public Location getBuildOrigin(UUID ownerUuid) {
@@ -687,17 +806,7 @@ public class BotManager {
             yaml.set(path + ".inventory", Arrays.asList(bot.getInventoryContents()));
             BuildJob job = bot.getBuildJob();
             if (job != null && !job.isCompleted() && job.getWorldUuid() != null) {
-                String jobPath = path + ".build-job";
-                yaml.set(jobPath + ".label", job.getLabel());
-                yaml.set(jobPath + ".world", job.getWorldUuid().toString());
-                yaml.set(jobPath + ".index", job.getIndex());
-                yaml.set(jobPath + ".placed-count", job.getPlacedCount());
-                yaml.set(jobPath + ".paused", job.isPaused());
-                List<String> serializedPlan = new ArrayList<>(job.getPlan().size());
-                for (com.avery.avillager.actions.HouseBlueprint.PlannedBlock block : job.getPlan()) {
-                    serializedPlan.add(block.x() + "," + block.y() + "," + block.z() + "," + block.material().name());
-                }
-                yaml.set(jobPath + ".plan", serializedPlan);
+                serializeBuildJob(yaml, path + ".build-job", job);
             }
         }
         Set<UUID> allOwners = new HashSet<>();
@@ -706,6 +815,7 @@ public class BotManager {
         allOwners.addAll(selectedBotByOwner.keySet());
         allOwners.addAll(buildJobByOwner.keySet());
         allOwners.addAll(buildOriginByOwner.keySet());
+        allOwners.addAll(buildScaffoldsByOwner.keySet());
         for (UUID ownerUuid : allOwners) {
             String path = "players." + ownerUuid;
             if (inventoryModeByOwner.containsKey(ownerUuid)) {
@@ -719,17 +829,21 @@ public class BotManager {
             }
             BuildJob ownerJob = getBuildJob(ownerUuid);
             if (ownerJob != null && ownerJob.getWorldUuid() != null) {
-                String jobPath = path + ".build-job";
-                yaml.set(jobPath + ".label", ownerJob.getLabel());
-                yaml.set(jobPath + ".world", ownerJob.getWorldUuid().toString());
-                yaml.set(jobPath + ".index", ownerJob.getIndex());
-                yaml.set(jobPath + ".placed-count", ownerJob.getPlacedCount());
-                yaml.set(jobPath + ".paused", ownerJob.isPaused());
-                List<String> serializedPlan = new ArrayList<>(ownerJob.getPlan().size());
-                for (com.avery.avillager.actions.HouseBlueprint.PlannedBlock block : ownerJob.getPlan()) {
-                    serializedPlan.add(block.x() + "," + block.y() + "," + block.z() + "," + block.material().name());
+                serializeBuildJob(yaml, path + ".build-job", ownerJob);
+            }
+            List<com.avery.avillager.actions.VillagerMover.ScaffoldBlock> scaffolds = buildScaffoldsByOwner.get(ownerUuid);
+            if (scaffolds != null && !scaffolds.isEmpty()) {
+                List<String> serializedScaffolds = new ArrayList<>(scaffolds.size());
+                for (com.avery.avillager.actions.VillagerMover.ScaffoldBlock s : scaffolds) {
+                    String originalStr = (s.originalData() != null) ? s.originalData().getAsString() : "minecraft:air";
+                    serializedScaffolds.add(
+                            s.worldUuid() + "|" + s.x() + "|" + s.y() + "|" + s.z()
+                                    + "|" + s.material().name()
+                                    + "|" + s.consumedFromInventory()
+                                    + "|" + originalStr
+                    );
                 }
-                yaml.set(jobPath + ".plan", serializedPlan);
+                yaml.set(path + ".build-scaffolds", serializedScaffolds);
             }
             Location origin = buildOriginByOwner.get(ownerUuid);
             if (origin != null && origin.getWorld() != null) {
@@ -756,6 +870,7 @@ public class BotManager {
         inventoryModeByOwner.clear();
         buildJobByOwner.clear();
         buildOriginByOwner.clear();
+        buildScaffoldsByOwner.clear();
         if (!dataFile.exists()) {
             return;
         }
@@ -870,6 +985,20 @@ public class BotManager {
                             }
                         }
                     }
+                    List<String> rawScaffolds = playersSection.getStringList(key + ".build-scaffolds");
+                    if (!rawScaffolds.isEmpty()) {
+                        List<com.avery.avillager.actions.VillagerMover.ScaffoldBlock> restoredScaffolds =
+                                new ArrayList<>(rawScaffolds.size());
+                        for (String entry : rawScaffolds) {
+                            com.avery.avillager.actions.VillagerMover.ScaffoldBlock sb = deserializeScaffold(entry);
+                            if (sb != null) {
+                                restoredScaffolds.add(sb);
+                            }
+                        }
+                        if (!restoredScaffolds.isEmpty()) {
+                            buildScaffoldsByOwner.put(ownerUuid, restoredScaffolds);
+                        }
+                    }
                 } catch (IllegalArgumentException ex) {
                     plugin.getLogger().warning("跳過無效的玩家背包紀錄：" + key);
                 }
@@ -912,8 +1041,61 @@ public class BotManager {
         BuildJob job = new BuildJob(worldUuid, plan, label);
         job.setIndex(jobSec.getInt("index", 0));
         job.setPlacedCount(jobSec.getInt("placed-count", 0));
+        job.restoreResolvedIndices(jobSec.getIntegerList("resolved-indices"));
         job.setPaused(jobSec.getBoolean("paused", true));
         return job.isCompleted() ? null : job;
+    }
+
+    private void serializeBuildJob(YamlConfiguration yaml, String jobPath, BuildJob job) {
+        yaml.set(jobPath + ".label", job.getLabel());
+        yaml.set(jobPath + ".world", job.getWorldUuid().toString());
+        yaml.set(jobPath + ".index", job.getIndex());
+        yaml.set(jobPath + ".placed-count", job.getPlacedCount());
+        yaml.set(jobPath + ".paused", job.isPaused());
+        List<Integer> resolvedAfterCursor = job.getResolvedIndicesAfterCursor();
+        if (!resolvedAfterCursor.isEmpty()) {
+            yaml.set(jobPath + ".resolved-indices", resolvedAfterCursor);
+        }
+        List<String> serializedPlan = new ArrayList<>(job.getPlan().size());
+        for (com.avery.avillager.actions.HouseBlueprint.PlannedBlock block : job.getPlan()) {
+            serializedPlan.add(block.x() + "," + block.y() + "," + block.z() + "," + block.material().name());
+        }
+        yaml.set(jobPath + ".plan", serializedPlan);
+    }
+
+    private com.avery.avillager.actions.VillagerMover.ScaffoldBlock deserializeScaffold(String entry) {
+        if (entry == null || entry.isBlank()) {
+            return null;
+        }
+        String[] parts = entry.split("\\|", 7);
+        if (parts.length < 6) {
+            return null;
+        }
+        try {
+            UUID worldUuid = UUID.fromString(parts[0]);
+            int x = Integer.parseInt(parts[1]);
+            int y = Integer.parseInt(parts[2]);
+            int z = Integer.parseInt(parts[3]);
+            Material mat = Material.matchMaterial(parts[4]);
+            if (mat == null) {
+                return null;
+            }
+            boolean consumed = Boolean.parseBoolean(parts[5]);
+            org.bukkit.block.data.BlockData originalData = null;
+            if (parts.length >= 7 && !parts[6].isBlank()) {
+                try {
+                    originalData = Bukkit.createBlockData(parts[6]);
+                } catch (IllegalArgumentException ignored) {
+                    originalData = null;
+                }
+            }
+            return new com.avery.avillager.actions.VillagerMover.ScaffoldBlock(
+                    worldUuid, x, y, z, mat, originalData, consumed
+            );
+        } catch (IllegalArgumentException ex) {
+            plugin.getLogger().warning("跳過無效的墊腳方塊紀錄：" + entry);
+            return null;
+        }
     }
 
     private void registerBot(BotInstance bot) {

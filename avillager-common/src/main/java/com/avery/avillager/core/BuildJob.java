@@ -253,6 +253,34 @@ public class BuildJob {
     }
 
     /**
+     * 取得游標 {@link #index} 之後已完成（非連續）的方塊索引清單，供持久化儲存使用。
+     */
+    public List<Integer> getResolvedIndicesAfterCursor() {
+        List<Integer> list = new ArrayList<>();
+        for (int i = resolvedIndices.nextSetBit(index); i >= 0 && i < plan.size(); i = resolvedIndices.nextSetBit(i + 1)) {
+            list.add(i);
+        }
+        return list;
+    }
+
+    /**
+     * 從持久化資料還原游標之後已完成的非連續方塊索引。
+     */
+    public void restoreResolvedIndices(List<Integer> indices) {
+        if (indices == null || indices.isEmpty()) {
+            return;
+        }
+        for (Integer idx : indices) {
+            if (idx != null && idx >= 0 && idx < plan.size()) {
+                resolvedIndices.set(idx);
+            }
+        }
+        while (index < plan.size() && resolvedIndices.get(index)) {
+            index++;
+        }
+    }
+
+    /**
      * 在尚未施工前平移整個建築藍圖至新的起點位置。
      */
     public boolean relocateOrigin(int newOriginX, int newOriginY, int newOriginZ) {

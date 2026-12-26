@@ -102,6 +102,18 @@ public class FillAction implements BotTask {
         this.botManager = botManager;
         this.job = job;
         this.mover = new VillagerMover(config.isAllowFreeScaffold(), true);
+        this.mover.setPersistScaffoldsInManager(true);
+        this.mover.setKeepBlockChecker((worldUuid, x, y, z, material) -> {
+            if (!job.getWorldUuid().equals(worldUuid)) {
+                return false;
+            }
+            for (HouseBlueprint.PlannedBlock planned : job.getPlan()) {
+                if (planned.x() == x && planned.y() == y && planned.z() == z && planned.material() == material) {
+                    return true;
+                }
+            }
+            return false;
+        });
     }
 
     public BuildJob getJob() {
@@ -163,6 +175,7 @@ public class FillAction implements BotTask {
             if (job.isCompleted()) {
                 tempObstacles.restoreAll(villager, owner, cp, prot);
                 mover.cleanupAll(bot, owner, botManager, cp, prot);
+                botManager.cleanupPersistedBuildScaffolds(owner, job);
                 adapter.setMainHandItem(villager, null);
                 owner.sendMessage(Component.text(
                         job.getLabel() + "任務完成！共放置 " + job.getPlacedCount() + " 個方塊。",
