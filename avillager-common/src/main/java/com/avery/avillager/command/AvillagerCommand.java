@@ -1,7 +1,11 @@
 package com.avery.avillager.command;
 
+import com.avery.avillager.actions.FillAction;
 import com.avery.avillager.actions.FollowAction;
+import com.avery.avillager.actions.HouseBlueprint;
 import com.avery.avillager.actions.MineAction;
+import com.avery.avillager.ai.CommandParser;
+import com.avery.avillager.ai.PromptExporter;
 import com.avery.avillager.api.BotMode;
 import com.avery.avillager.core.BlockRegion;
 import com.avery.avillager.core.BotInstance;
@@ -32,7 +36,8 @@ import java.util.Locale;
 public class AvillagerCommand implements CommandExecutor, TabCompleter {
 
     private static final List<String> SUBCOMMANDS = Arrays.asList(
-            "summon", "gui", "inv", "follow", "stop", "pos1", "pos2", "mine", "dismiss", "mode", "reload"
+            "summon", "gui", "inv", "follow", "stop", "resume", "pos1", "pos2",
+            "mine", "fill", "house", "prompt", "run", "dismiss", "mode", "reload"
     );
 
     private final JavaPlugin plugin;
@@ -106,6 +111,17 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                     player.sendMessage(Component.text("隨從已停止並待命。", NamedTextColor.YELLOW));
                 }
             }
+            case "resume" -> {
+                BotInstance bot = requireBot(player);
+                if (bot != null) {
+                    if (bot.getCurrentTask() == null) {
+                        player.sendMessage(Component.text("目前沒有可繼續的任務。", NamedTextColor.YELLOW));
+                    } else {
+                        bot.setPaused(false);
+                        player.sendMessage(Component.text("已繼續目前任務：" + bot.getStatusText(), NamedTextColor.GREEN));
+                    }
+                }
+            }
             case "pos1" -> {
                 BotInstance bot = requireBot(player);
                 if (bot != null) {
@@ -153,6 +169,58 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                         NamedTextColor.GREEN
                 ));
             }
+            case "fill" -> {
+                BotInstance bot = requireBot(player);
+                if (bot == null) {
+                    return true;
+                }
+                if (args.length < 2) {
+                    player.sendMessage(Component.text("用法：/" + label + " fill <方塊材質>", NamedTextColor.YELLOW));
+                    return true;
+                }
+                Material material = Material.matchMaterial(args[1]);
+                if (material == null || !material.isBlock()) {
+                    player.sendMessage(Component.text("找不到有效的方塊材質：" + args[1], NamedTextColor.RED));
+                    return true;
+                }
+                executeFill(player, bot, material, label);
+            }
+            case "house" -> {
+                BotInstance bot = requireBot(player);
+                if (bot == null) {
+                    return true;
+                }
+                String raw = "HOUSE" + (args.length > 1 ? " " + String.join(" ", Arrays.copyOfRange(args, 1, args.length)) : "");
+                CommandParser.ParsedCommand parsed = CommandParser.parse(raw);
+                if (!parsed.isValid()) {
+                    player.sendMessage(Component.text(parsed.errorMessage(), NamedTextColor.RED));
+                    return true;
+                }
+                executeHouse(player, bot, parsed);
+            }
+            case "prompt" -> {
+                BotInstance bot = requireBot(player);
+                if (bot != null) {
+                    player.sendMessage(PromptExporter.createCopyComponent(bot));
+                }
+            }
+            case "run" -> {
+                BotInstance bot = requireBot(player);
+                if (bot == null) {
+                    return true;
+                }
+                if (args.length < 2) {
+                    player.sendMessage(Component.text("用法：/" + label + " run <AI短指令>", NamedTextColor.YELLOW));
+                    return true;
+                }
+                String raw = String.join(" ", Arrays.copyOfRange(args, 1, args.length));
+                CommandParser.ParsedCommand parsed = CommandParser.parse(raw);
+                if (!parsed.isValid()) {
+                    player.sendMessage(Component.text("指令解析失敗：" + parsed.errorMessage(), NamedTextColor.RED));
+                    return true;
+                }
+                executeParsedCommand(player, bot, parsed, label);
+            }
             case "dismiss" -> {
                 BotInstance bot = requireBot(player);
                 if (bot != null) {
@@ -180,6 +248,71 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
         return true;
     }
 
+    private void executeFill(Player player, BotInstance bot, Material material, String label) {
+        BlockRegion region = bot.getRegion();
+        if (region == null) {
+            player.sendMessage(Component.text("請先使用 /" + label + " pos1 與 /" + label + " pos2 設定同一世界的選區。", NamedTextColor.YELLOW));
+            return;
+        }
+        bot.setTask(new FillAction(botManager.getConfig(), botManager.getAdapter(), botManager, region, material));
+        player.sendMessage(Component.text(
+                "已開始填充選區 " + region.formatSummary() + "（材質：" + material.name() + "）。",
+                NamedTextColor.GREEN
+        ));
+    }
+
+    private void executeHouse(Player player, BotInstance bot, CommandParser.ParsedCommand parsed) {
+        Location origin = player.getLocation().getBlock().getLocation();
+        List<HouseBlueprint.PlannedBlock> plan = HouseBlueprint.generate(
+                origin,
+                parsed.style(),
+                parsed.width(),
+                parsed.depth(),
+                parsed.wallHeight(),
+                parsed.roofType(),
+                parsed.material()
+        );
+        String houseLabel = "建造 " + parsed.style() + " 房屋（" + parsed.roofType() + "）";
+        bot.setTask(new FillAction(
+                botManager.getConfig(),
+                botManager.getAdapter(),
+                botManager,
+                origin.getWorld().getUID(),
+                plan,
+                houseLabel
+        ));
+        player.sendMessage(Component.text(
+                "已開始" + houseLabel + "（共 " + plan.size() + " 格，材質：" + parsed.material().name() + "）。",
+                NamedTextColor.GREEN
+        ));
+    }
+
+    private void executeParsedCommand(Player player, BotInstance bot, CommandParser.ParsedCommand parsed, String label) {
+        switch (parsed.type()) {
+            case FOLLOW -> {
+                bot.setTask(new FollowAction(botManager.getConfig()));
+                player.sendMessage(Component.text("已執行 AI 指令：FOLLOW（跟隨護衛）。", NamedTextColor.GREEN));
+            }
+            case STOP -> {
+                bot.setTask(null);
+                player.sendMessage(Component.text("已執行 AI 指令：STOP（停止待命）。", NamedTextColor.YELLOW));
+            }
+            case MINE -> {
+                BlockRegion region = bot.getRegion();
+                if (region == null) {
+                    player.sendMessage(Component.text("請先使用 /" + label + " pos1 與 /" + label + " pos2 設定同一世界的選區。", NamedTextColor.YELLOW));
+                    return;
+                }
+                bot.setTask(new MineAction(botManager.getConfig(), botManager.getAdapter(), botManager, region, parsed.material()));
+                String targetName = (parsed.material() == null) ? "全部方塊" : parsed.material().name();
+                player.sendMessage(Component.text("已執行 AI 指令：MINE " + targetName, NamedTextColor.GREEN));
+            }
+            case FILL -> executeFill(player, bot, parsed.material(), label);
+            case HOUSE -> executeHouse(player, bot, parsed);
+            default -> player.sendMessage(Component.text("未知的 AI 指令。", NamedTextColor.RED));
+        }
+    }
+
     private BotInstance requireBot(Player player) {
         BotInstance bot = botManager.getPrimaryBot(player.getUniqueId());
         if (bot == null) {
@@ -194,9 +327,13 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage(Component.text("/" + label + " gui - 開啟控制介面", NamedTextColor.GRAY));
         sender.sendMessage(Component.text("/" + label + " inv - 開啟 27 格背包", NamedTextColor.GRAY));
         sender.sendMessage(Component.text("/" + label + " follow - 跟隨並護衛玩家", NamedTextColor.GRAY));
-        sender.sendMessage(Component.text("/" + label + " stop - 停止並待命", NamedTextColor.GRAY));
+        sender.sendMessage(Component.text("/" + label + " stop / resume - 停止待命或繼續任務", NamedTextColor.GRAY));
         sender.sendMessage(Component.text("/" + label + " pos1 / pos2 - 設定選區端點", NamedTextColor.GRAY));
         sender.sendMessage(Component.text("/" + label + " mine [方塊] - 挖掘選區內方塊", NamedTextColor.GRAY));
+        sender.sendMessage(Component.text("/" + label + " fill <方塊> - 填充選區", NamedTextColor.GRAY));
+        sender.sendMessage(Component.text("/" + label + " house [style] [w] [d] [h] [roof] [mat] - 蓋房範本", NamedTextColor.GRAY));
+        sender.sendMessage(Component.text("/" + label + " prompt - 產生 AI 一鍵複製提示詞", NamedTextColor.GRAY));
+        sender.sendMessage(Component.text("/" + label + " run <短指令> - 執行 AI 回覆短指令", NamedTextColor.GRAY));
         sender.sendMessage(Component.text("/" + label + " dismiss - 收回隨從", NamedTextColor.GRAY));
         if (sender.hasPermission(BotManager.ADMIN_PERMISSION)) {
             sender.sendMessage(Component.text("/" + label + " mode <survival|creative> - 切換模式", NamedTextColor.LIGHT_PURPLE));
@@ -224,13 +361,17 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
             } else if (args[0].equalsIgnoreCase("summon")) {
                 completions.add("survival");
             }
-        } else if (args.length == 2 && args[0].equalsIgnoreCase("mine")) {
+        } else if (args.length == 2 && (args[0].equalsIgnoreCase("mine") || args[0].equalsIgnoreCase("fill"))) {
             String prefix = args[1].toLowerCase(Locale.ROOT);
-            for (String sample : Arrays.asList("stone", "cobblestone", "oak_log", "dirt", "sand", "iron_ore", "coal_ore", "diamond_ore", "deepslate")) {
+            for (String sample : Arrays.asList("stone", "cobblestone", "oak_planks", "oak_log", "dirt", "sand", "iron_ore", "coal_ore", "diamond_ore", "deepslate")) {
                 if (sample.startsWith(prefix)) {
                     completions.add(sample);
                 }
             }
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("house")) {
+            completions.addAll(Arrays.asList("cottage", "flat"));
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("run")) {
+            completions.addAll(Arrays.asList("FOLLOW", "STOP", "MINE", "FILL", "HOUSE"));
         }
         return completions;
     }

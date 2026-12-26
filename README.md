@@ -13,11 +13,17 @@
 - **生存 / 創造雙模式**：
   - 一般玩家隨從採生存模式，需提供工具與建材。
   - 擁有 `avillager.admin` 權限的管理員可將隨從切換為「創造模式」（預留自動掃描周圍環境、免消耗建造與破壞建築能力）。
-- **控制 GUI**：右鍵隨從或使用 `/avillager gui` 開啟操作面板（跟隨、停止、背包、設選區 `pos1/pos2`、挖掘選區、切換模式、收回）。
+- **控制 GUI**：右鍵隨從或使用 `/avillager gui` 開啟操作面板（跟隨、停止、繼續、背包、設選區 `pos1/pos2`、挖掘選區、蓋房範本、複製 AI 提示詞、切換模式、收回）。
 - **選區與擬真自動挖掘（Phase 2）**：
   - 使用 `/avillager pos1`、`/avillager pos2` 或控制面板設定選區，採由上往下順序挖掘。
   - **最佳工具選擇器**：自動從 27 格背包挑選最合適的工具（鎬/斧/鏟/鋤/剪刀），綜合比較材質等級與效率附魔。
   - **耐久保護與掉落回收**：自動跳過剩餘耐久達保護門檻的工具（預設保留最後 1 點），扣耐久時套用「耐久（Unbreaking）」機率，掉落物自動收進背包（滿格則掉在地上）；創造模式隨從免消耗工具快速清理。
+- **大量填充與參數化蓋房（Phase 3）**：
+  - `FillAction` 逐格消耗背包對應方塊放置（預設每 5 tick 一格），缺料時自動暫停並通知欠缺數量，補料後可輸入 `/avillager resume` 或點控制面板繼續。
+  - `HouseBlueprint` 支援斜頂木屋（`cottage` / `gable`）與平頂（`flat`）參數化生成（含地板、牆面、正門與窗戶）。
+- **AI 複製提示詞與短指令解析（Phase 4）**：
+  - `/avillager prompt` 或控制面板按鈕會產生包含座標、選區與背包摘要的一鍵複製提示詞。
+  - `/avillager run <AI短指令>` 直接解析執行 `FOLLOW`、`STOP`、`MINE`、`FILL`、`HOUSE`（並預留多行「書與筆」批次解析介面）。
 
 ## 指令列表
 
@@ -30,8 +36,13 @@
 | `/avillager inv` | 開啟 27 格專屬背包 | `avillager.use` |
 | `/avillager follow` | 切換為跟隨護衛模式 | `avillager.use` |
 | `/avillager stop` | 停止當前任務並待命 | `avillager.use` |
+| `/avillager resume` | 繼續已暫停的任務（例如缺料補貨後） | `avillager.use` |
 | `/avillager pos1` / `pos2` | 設定選區端點 | `avillager.use` |
 | `/avillager mine [方塊]` | 挖掘選區內全部或指定方塊 | `avillager.use` |
+| `/avillager fill <方塊>` | 以背包對應方塊填充選區 | `avillager.use` |
+| `/avillager house [樣式] [寬] [深] [高] [屋頂] [材質]` | 依參數建造房屋範本 | `avillager.use` |
+| `/avillager prompt` | 產生可點擊複製的 AI 提示詞 | `avillager.use` |
+| `/avillager run <AI短指令>` | 解析並執行 AI 回覆的短指令 | `avillager.use` |
 | `/avillager dismiss` | 收回並移除隨從 | `avillager.use` |
 | `/avillager mode <survival\|creative>` | 切換隨從生存／創造模式 | `avillager.admin` |
 | `/avillager reload` | 重新載入 `config.yml` | `avillager.admin` |
@@ -53,6 +64,12 @@ mvn -B package -Pmc26_4_1 -pl avillager-plugin -am -DskipTests
 產物位置：`avillager-plugin/target/`（`avillager-<版本>-mc26.3.jar`、`avillager-<版本>-mc26.4.jar`、`avillager-<版本>-mc26.4.1.jar`）。
 
 ## 更新日誌 (Changelog)
+
+### v0.1.0（Phase 3 & Phase 4）
+- 新增 `FillAction` 逐格填充／建築放置任務（支援缺料自動暫停提醒、`/avillager resume` 繼續、創造模式免耗材）。
+- 新增 `HouseBlueprint` 參數化房屋生成器（支援斜頂 `gable` 與平頂 `flat`、地板、牆柱、正門與窗戶）。
+- 新增 `PromptExporter`（Adventure `ClickEvent.copyToClipboard` 一鍵複製提示詞，含座標、選區與背包摘要）。
+- 新增 `CommandParser`（支援 `/avillager run` 短指令解析與未來書與筆 `parseBatch` 批次介面）。
 
 ### v0.1.0（Phase 2）
 - 新增 `BlockRegion` 選區模型與 `/avillager pos1`、`pos2` 選區指令（支援控制面板快捷按鈕）。

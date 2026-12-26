@@ -1,7 +1,10 @@
 package com.avery.avillager.gui;
 
+import com.avery.avillager.actions.FillAction;
 import com.avery.avillager.actions.FollowAction;
+import com.avery.avillager.actions.HouseBlueprint;
 import com.avery.avillager.actions.MineAction;
+import com.avery.avillager.ai.PromptExporter;
 import com.avery.avillager.api.BotMode;
 import com.avery.avillager.core.BlockRegion;
 import com.avery.avillager.core.BotInstance;
@@ -9,6 +12,7 @@ import com.avery.avillager.core.BotManager;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Location;
+import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
@@ -94,9 +98,36 @@ public class GuiListener implements Listener {
                 player.sendMessage(Component.text("已開始挖掘選區 " + region.formatSummary(), NamedTextColor.GREEN));
                 player.closeInventory();
             }
+            case ControlGui.SLOT_HOUSE -> {
+                Location origin = player.getLocation().getBlock().getLocation();
+                var plan = HouseBlueprint.generate(origin, "cottage", 9, 7, 4, "gable", Material.OAK_PLANKS);
+                bot.setTask(new FillAction(
+                        botManager.getConfig(),
+                        botManager.getAdapter(),
+                        botManager,
+                        origin.getWorld().getUID(),
+                        plan,
+                        "建造 cottage 房屋（gable）"
+                ));
+                player.sendMessage(Component.text("已開始建造斜頂木屋（共 " + plan.size() + " 格）。", NamedTextColor.GREEN));
+                player.closeInventory();
+            }
             case ControlGui.SLOT_DISMISS -> {
                 botManager.dismissBot(bot);
                 player.sendMessage(Component.text("已收回隨從。", NamedTextColor.GRAY));
+                player.closeInventory();
+            }
+            case ControlGui.SLOT_PROMPT -> {
+                player.sendMessage(PromptExporter.createCopyComponent(bot));
+                player.closeInventory();
+            }
+            case ControlGui.SLOT_RESUME -> {
+                if (bot.getCurrentTask() == null) {
+                    player.sendMessage(Component.text("目前沒有可繼續的任務。", NamedTextColor.YELLOW));
+                } else {
+                    bot.setPaused(false);
+                    player.sendMessage(Component.text("已繼續目前任務：" + bot.getStatusText(), NamedTextColor.GREEN));
+                }
                 player.closeInventory();
             }
             default -> {

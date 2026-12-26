@@ -28,7 +28,10 @@ public class ControlGui implements InventoryHolder {
     public static final int SLOT_POS1 = 18;
     public static final int SLOT_POS2 = 19;
     public static final int SLOT_MINE = 20;
+    public static final int SLOT_HOUSE = 21;
     public static final int SLOT_DISMISS = 22;
+    public static final int SLOT_PROMPT = 23;
+    public static final int SLOT_RESUME = 24;
 
     private final BotInstance bot;
     private final Inventory inventory;
@@ -95,11 +98,32 @@ public class ControlGui implements InventoryHolder {
                 )
         ));
 
+        inventory.setItem(SLOT_HOUSE, buildButton(
+                Material.OAK_PLANKS,
+                "蓋房範本（木屋）",
+                NamedTextColor.GOLD,
+                List.of("以你目前位置為起點建造斜頂木屋", "9×7 高 4（生存模式需備妥建材）")
+        ));
+
         inventory.setItem(SLOT_DISMISS, buildButton(
                 Material.TNT,
                 "收回隨從",
                 NamedTextColor.RED,
                 List.of("移除此隨從實體並清除紀錄")
+        ));
+
+        inventory.setItem(SLOT_PROMPT, buildButton(
+                Material.PAPER,
+                "複製 AI 提示詞",
+                NamedTextColor.AQUA,
+                List.of("在聊天欄輸出可點擊複製的提示詞", "內含座標、選區與 27 格背包摘要")
+        ));
+
+        inventory.setItem(SLOT_RESUME, buildButton(
+                Material.EMERALD,
+                "繼續暫停任務",
+                NamedTextColor.GREEN,
+                List.of("目前狀態：" + bot.getStatusText(), "補料後點擊繼續執行")
         ));
     }
 
