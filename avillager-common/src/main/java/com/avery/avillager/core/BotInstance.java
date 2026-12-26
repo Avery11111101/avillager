@@ -58,6 +58,7 @@ public class BotInstance {
     public void setPos1(Location pos1) { this.pos1 = pos1; }
     public Location getPos2() { return pos2; }
     public void setPos2(Location pos2) { this.pos2 = pos2; }
+    public BlockRegion getRegion() { return BlockRegion.fromLocations(pos1, pos2); }
 
     public BotTask getCurrentTask() { return currentTask; }
     public boolean isPaused() { return paused; }

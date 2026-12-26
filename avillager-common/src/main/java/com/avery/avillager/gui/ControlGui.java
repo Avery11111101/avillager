@@ -1,5 +1,6 @@
 package com.avery.avillager.gui;
 
+import com.avery.avillager.core.BlockRegion;
 import com.avery.avillager.core.BotInstance;
 import com.avery.avillager.core.BotManager;
 import net.kyori.adventure.text.Component;
@@ -24,6 +25,9 @@ public class ControlGui implements InventoryHolder {
     public static final int SLOT_STOP = 12;
     public static final int SLOT_INVENTORY = 14;
     public static final int SLOT_MODE = 16;
+    public static final int SLOT_POS1 = 18;
+    public static final int SLOT_POS2 = 19;
+    public static final int SLOT_MINE = 20;
     public static final int SLOT_DISMISS = 22;
 
     private final BotInstance bot;
@@ -65,6 +69,31 @@ public class ControlGui implements InventoryHolder {
                     List.of("目前模式：" + bot.getMode().getDisplayName(), "點擊切換生存 / 創造模式")
             ));
         }
+
+        BlockRegion region = bot.getRegion();
+        inventory.setItem(SLOT_POS1, buildButton(
+                Material.WOODEN_AXE,
+                "設定選區 Pos1",
+                NamedTextColor.AQUA,
+                List.of("將你目前站立位置設為 pos1")
+        ));
+
+        inventory.setItem(SLOT_POS2, buildButton(
+                Material.IRON_AXE,
+                "設定選區 Pos2",
+                NamedTextColor.AQUA,
+                List.of("將你目前站立位置設為 pos2")
+        ));
+
+        inventory.setItem(SLOT_MINE, buildButton(
+                Material.IRON_PICKAXE,
+                "挖掘選區",
+                NamedTextColor.GOLD,
+                List.of(
+                        region == null ? "尚未設定完整選區" : "目前選區：" + region.formatSummary(),
+                        "點擊開始逐格挖掘選區"
+                )
+        ));
 
         inventory.setItem(SLOT_DISMISS, buildButton(
                 Material.TNT,

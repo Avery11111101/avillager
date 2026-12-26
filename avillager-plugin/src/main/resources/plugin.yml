@@ -9,7 +9,7 @@ commands:
   avillager:
     description: 聰明的村名主指令
     aliases: [abot]
-    usage: /<command> <summon|gui|inv|follow|stop|dismiss|mode|reload>
+    usage: /<command> <summon|gui|inv|follow|stop|pos1|pos2|mine|dismiss|mode|reload>
     permission: avillager.use
 
 permissions:

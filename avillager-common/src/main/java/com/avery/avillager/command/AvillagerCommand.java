@@ -1,13 +1,17 @@
 package com.avery.avillager.command;
 
 import com.avery.avillager.actions.FollowAction;
+import com.avery.avillager.actions.MineAction;
 import com.avery.avillager.api.BotMode;
+import com.avery.avillager.core.BlockRegion;
 import com.avery.avillager.core.BotInstance;
 import com.avery.avillager.core.BotManager;
 import com.avery.avillager.gui.BotInventoryGui;
 import com.avery.avillager.gui.ControlGui;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
+import org.bukkit.Location;
+import org.bukkit.Material;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
@@ -28,7 +32,7 @@ import java.util.Locale;
 public class AvillagerCommand implements CommandExecutor, TabCompleter {
 
     private static final List<String> SUBCOMMANDS = Arrays.asList(
-            "summon", "gui", "inv", "follow", "stop", "dismiss", "mode", "reload"
+            "summon", "gui", "inv", "follow", "stop", "pos1", "pos2", "mine", "dismiss", "mode", "reload"
     );
 
     private final JavaPlugin plugin;
@@ -102,6 +106,53 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                     player.sendMessage(Component.text("隨從已停止並待命。", NamedTextColor.YELLOW));
                 }
             }
+            case "pos1" -> {
+                BotInstance bot = requireBot(player);
+                if (bot != null) {
+                    Location loc = player.getLocation().getBlock().getLocation();
+                    bot.setPos1(loc);
+                    player.sendMessage(Component.text(
+                            "已設定選區點 pos1：(" + loc.getBlockX() + ", " + loc.getBlockY() + ", " + loc.getBlockZ() + ")",
+                            NamedTextColor.AQUA
+                    ));
+                }
+            }
+            case "pos2" -> {
+                BotInstance bot = requireBot(player);
+                if (bot != null) {
+                    Location loc = player.getLocation().getBlock().getLocation();
+                    bot.setPos2(loc);
+                    player.sendMessage(Component.text(
+                            "已設定選區點 pos2：(" + loc.getBlockX() + ", " + loc.getBlockY() + ", " + loc.getBlockZ() + ")",
+                            NamedTextColor.AQUA
+                    ));
+                }
+            }
+            case "mine" -> {
+                BotInstance bot = requireBot(player);
+                if (bot == null) {
+                    return true;
+                }
+                BlockRegion region = bot.getRegion();
+                if (region == null) {
+                    player.sendMessage(Component.text("請先使用 /" + label + " pos1 與 /" + label + " pos2 設定同一世界的選區。", NamedTextColor.YELLOW));
+                    return true;
+                }
+                Material filter = null;
+                if (args.length >= 2) {
+                    filter = Material.matchMaterial(args[1]);
+                    if (filter == null || !filter.isBlock()) {
+                        player.sendMessage(Component.text("找不到有效的方塊材質：" + args[1], NamedTextColor.RED));
+                        return true;
+                    }
+                }
+                bot.setTask(new MineAction(botManager.getConfig(), botManager.getAdapter(), botManager, region, filter));
+                String filterText = (filter == null) ? "全部方塊" : filter.name();
+                player.sendMessage(Component.text(
+                        "已開始挖掘選區 " + region.formatSummary() + "（目標：" + filterText + "）。",
+                        NamedTextColor.GREEN
+                ));
+            }
             case "dismiss" -> {
                 BotInstance bot = requireBot(player);
                 if (bot != null) {
@@ -144,6 +195,8 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage(Component.text("/" + label + " inv - 開啟 27 格背包", NamedTextColor.GRAY));
         sender.sendMessage(Component.text("/" + label + " follow - 跟隨並護衛玩家", NamedTextColor.GRAY));
         sender.sendMessage(Component.text("/" + label + " stop - 停止並待命", NamedTextColor.GRAY));
+        sender.sendMessage(Component.text("/" + label + " pos1 / pos2 - 設定選區端點", NamedTextColor.GRAY));
+        sender.sendMessage(Component.text("/" + label + " mine [方塊] - 挖掘選區內方塊", NamedTextColor.GRAY));
         sender.sendMessage(Component.text("/" + label + " dismiss - 收回隨從", NamedTextColor.GRAY));
         if (sender.hasPermission(BotManager.ADMIN_PERMISSION)) {
             sender.sendMessage(Component.text("/" + label + " mode <survival|creative> - 切換模式", NamedTextColor.LIGHT_PURPLE));
@@ -170,6 +223,13 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                 completions.addAll(Arrays.asList("survival", "creative"));
             } else if (args[0].equalsIgnoreCase("summon")) {
                 completions.add("survival");
+            }
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("mine")) {
+            String prefix = args[1].toLowerCase(Locale.ROOT);
+            for (String sample : Arrays.asList("stone", "cobblestone", "oak_log", "dirt", "sand", "iron_ore", "coal_ore", "diamond_ore", "deepslate")) {
+                if (sample.startsWith(prefix)) {
+                    completions.add(sample);
+                }
             }
         }
         return completions;

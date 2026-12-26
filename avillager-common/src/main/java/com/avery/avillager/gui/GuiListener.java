@@ -1,11 +1,14 @@
 package com.avery.avillager.gui;
 
 import com.avery.avillager.actions.FollowAction;
+import com.avery.avillager.actions.MineAction;
 import com.avery.avillager.api.BotMode;
+import com.avery.avillager.core.BlockRegion;
 import com.avery.avillager.core.BotInstance;
 import com.avery.avillager.core.BotManager;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
+import org.bukkit.Location;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
@@ -62,6 +65,34 @@ public class GuiListener implements Listener {
                 BotMode next = (bot.getMode() == BotMode.CREATIVE) ? BotMode.SURVIVAL : BotMode.CREATIVE;
                 botManager.updateBotMode(bot, next, player);
                 ControlGui.open(player, bot);
+            }
+            case ControlGui.SLOT_POS1 -> {
+                Location loc = player.getLocation().getBlock().getLocation();
+                bot.setPos1(loc);
+                player.sendMessage(Component.text(
+                        "已設定選區點 pos1：(" + loc.getBlockX() + ", " + loc.getBlockY() + ", " + loc.getBlockZ() + ")",
+                        NamedTextColor.AQUA
+                ));
+                ControlGui.open(player, bot);
+            }
+            case ControlGui.SLOT_POS2 -> {
+                Location loc = player.getLocation().getBlock().getLocation();
+                bot.setPos2(loc);
+                player.sendMessage(Component.text(
+                        "已設定選區點 pos2：(" + loc.getBlockX() + ", " + loc.getBlockY() + ", " + loc.getBlockZ() + ")",
+                        NamedTextColor.AQUA
+                ));
+                ControlGui.open(player, bot);
+            }
+            case ControlGui.SLOT_MINE -> {
+                BlockRegion region = bot.getRegion();
+                if (region == null) {
+                    player.sendMessage(Component.text("請先設定選區 pos1 與 pos2。", NamedTextColor.YELLOW));
+                    return;
+                }
+                bot.setTask(new MineAction(botManager.getConfig(), botManager.getAdapter(), botManager, region, null));
+                player.sendMessage(Component.text("已開始挖掘選區 " + region.formatSummary(), NamedTextColor.GREEN));
+                player.closeInventory();
             }
             case ControlGui.SLOT_DISMISS -> {
                 botManager.dismissBot(bot);
