@@ -259,7 +259,7 @@ public class FillAction implements BotTask {
             }
         }
 
-        adapter.setMainHandItem(villager, new ItemStack(material));
+        adapter.setMainHandItem(villager, toHandItem(material));
         block.setType(material, true);
         cp.logPlacement(owner.getName(), block.getLocation(), material, block.getBlockData());
         villager.swingMainHand();
@@ -343,6 +343,21 @@ public class FillAction implements BotTask {
             }
         }
         return null;
+    }
+
+    private static ItemStack toHandItem(Material material) {
+        if (material == null || material.isAir()) {
+            return null;
+        }
+        if (material.isItem()) {
+            return new ItemStack(material);
+        }
+        return switch (material) {
+            case WATER -> new ItemStack(Material.WATER_BUCKET);
+            case LAVA -> new ItemStack(Material.LAVA_BUCKET);
+            case POWDER_SNOW -> new ItemStack(Material.POWDER_SNOW_BUCKET);
+            default -> null;
+        };
     }
 
     private void warnNoPermission(Player owner) {

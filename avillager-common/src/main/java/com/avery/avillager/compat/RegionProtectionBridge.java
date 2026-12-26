@@ -141,7 +141,8 @@ public final class RegionProtectionBridge {
         }
         if (checkBukkitEvents) {
             BlockState replacedState = block.getState();
-            ItemStack itemInHand = new ItemStack((material == null || material.isAir()) ? Material.STONE : material);
+            Material handMaterial = (material == null || material.isAir() || !material.isItem()) ? Material.STONE : material;
+            ItemStack itemInHand = new ItemStack(handMaterial);
             BlockPlaceEvent event = new BlockPlaceEvent(
                     block,
                     replacedState,
