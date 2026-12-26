@@ -101,6 +101,10 @@ mvn -B package -Pmc26_4_1 -pl avillager-plugin -am -DskipTests
 
 ## 更新日誌 (Changelog)
 
+### v0.1.0（修復建築墊方塊爬升卡住問題）
+- 修復 `VillagerMover` 建築時無法墊方塊上去的問題：新增目標距離進度追蹤（避免在高牆下繞圈重置卡住計數）、加入村民淨空高度檢查與四向相鄰欄位回退、墊方塊時改為穩定站上頂部並暫停原版尋路避免被拉下柱子，以及避免提前拆掉腳下支撐柱。
+- 新增 `VillagerMoverTest` 單元測試驗證觸發門檻與候選步進方向。
+
 ### v0.1.0（設定檔與多語言檔自動合併更新）
 - 新增 `YamlAutoUpdater`：自動比對並補齊 `config.yml` 與語言檔缺少的新鍵值（保留原有設定值、自訂翻譯與註解；無缺漏則不改寫檔案）。
 - 新增 `LanguageManager` 與預設語言檔 `lang/zh_TW.yml`（繁體中文，預設）、`lang/en_US.yml`（英文），`config.yml` 新增 `language` 欄位並整合至啟動流程、`/avillager reload` 與更新提示。
