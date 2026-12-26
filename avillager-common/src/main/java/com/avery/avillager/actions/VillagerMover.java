@@ -18,6 +18,7 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.util.Vector;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 import java.util.UUID;
@@ -30,10 +31,15 @@ import java.util.UUID;
  */
 public final class VillagerMover {
 
-    private static final int STUCK_BEFORE_SCAFFOLD_TICKS = 16;
-    private static final int SCAFFOLD_COOLDOWN_TICKS = 8;
-    private static final double MIN_PROGRESS_DIST_SQ = 0.25;
+    private static final int STUCK_BEFORE_SCAFFOLD_TICKS = 10;
+    private static final int NO_PROGRESS_BEFORE_SCAFFOLD_TICKS = 18;
+    private static final int SCAFFOLD_COOLDOWN_TICKS = 6;
+    private static final int PILLAR_PATHFIND_PAUSE_TICKS = 6;
+    private static final double MIN_PROGRESS_DIST_SQ = 0.20;
+    private static final double TARGET_CHANGE_DIST_SQ = 2.25;
+    private static final double CLIMB_DY_THRESHOLD = 1.1;
     private static final int MAX_ACTIVE_SCAFFOLDS = 32;
+    private static final int MAX_KEEP_COLUMN_HEIGHT = 12;
 
     private static final List<Material> PREFERRED_SCAFFOLDS = List.of(
             Material.DIRT,
@@ -56,20 +62,72 @@ public final class VillagerMover {
     ) {
     }
 
+    public record StepOffset(int dx, int dz) {
+    }
+
     private final Deque<ScaffoldBlock> placedScaffolds = new ArrayDeque<>();
     private final boolean allowFreeScaffold;
 
     private Location lastPosition = null;
+    private Location lastTarget = null;
+    private double bestDistSq = Double.MAX_VALUE;
     private int stuckTicks = 0;
+    private int noProgressTicks = 0;
     private int scaffoldCooldown = 0;
+    private int pathfindPauseTicks = 0;
+    private int repathCooldown = 0;
 
     public VillagerMover(boolean allowFreeScaffold) {
         this.allowFreeScaffold = allowFreeScaffold;
     }
 
     /**
-     * 驅動村民朝目標座標移動（不傳送）。
-     * 若距離已在 {@code reach} 內，會順手回收遠離腳下的舊墊方塊並回傳 true。
+     * 判斷目前是否應觸發墊方塊爬升／搭橋。
+     */
+    static boolean shouldTriggerScaffold(int stuckTicks, int noProgressTicks, int scaffoldCooldown) {
+        if (scaffoldCooldown > 0) {
+            return false;
+        }
+        return stuckTicks >= STUCK_BEFORE_SCAFFOLD_TICKS
+                || noProgressTicks >= NO_PROGRESS_BEFORE_SCAFFOLD_TICKS;
+    }
+
+    /**
+     * 依目標相對方向產生候選水平步進方向（避免 dx/dz 為 0 時退回原地）。
+     */
+    static List<StepOffset> candidateStepOffsets(double dx, double dz) {
+        List<StepOffset> offsets = new ArrayList<>(4);
+        if (Math.abs(dx) >= Math.abs(dz)) {
+            if (Math.abs(dx) > 0.05) {
+                offsets.add(new StepOffset(dx > 0 ? 1 : -1, 0));
+            }
+            if (Math.abs(dz) > 0.05) {
+                offsets.add(new StepOffset(0, dz > 0 ? 1 : -1));
+            }
+        } else {
+            if (Math.abs(dz) > 0.05) {
+                offsets.add(new StepOffset(0, dz > 0 ? 1 : -1));
+            }
+            if (Math.abs(dx) > 0.05) {
+                offsets.add(new StepOffset(dx > 0 ? 1 : -1, 0));
+            }
+        }
+        for (StepOffset fallback : List.of(
+                new StepOffset(1, 0),
+                new StepOffset(-1, 0),
+                new StepOffset(0, 1),
+                new StepOffset(0, -1)
+        )) {
+            if (!offsets.contains(fallback)) {
+                offsets.add(fallback);
+            }
+        }
+        return offsets;
+    }
+
+    /**
+     * 驅動村民朝目標座標移動（不傳送至施工目標）。
+     * 若距離已在 {@code reach} 內，會回傳 true。
      */
     public boolean moveToward(
             BotInstance bot,
@@ -92,39 +150,71 @@ public final class VillagerMover {
         if (scaffoldCooldown > 0) {
             scaffoldCooldown--;
         }
+        if (pathfindPauseTicks > 0) {
+            pathfindPauseTicks--;
+        }
+        if (repathCooldown > 0) {
+            repathCooldown--;
+        }
 
         Location current = villager.getLocation();
         double distSq = current.distanceSquared(targetCenter);
         if (distSq <= reach * reach) {
             villager.getPathfinder().stopPathfinding();
-            stuckTicks = 0;
-            lastPosition = null;
+            resetProgressTracking();
             return true;
         }
 
-        // 先使用原版尋路嘗試靠近
-        villager.getPathfinder().moveTo(targetCenter, speed);
+        // 切換到新目標時重設距離進度追蹤
+        if (lastTarget == null || !lastTarget.getWorld().equals(targetCenter.getWorld())
+                || lastTarget.distanceSquared(targetCenter) > TARGET_CHANGE_DIST_SQ) {
+            lastTarget = targetCenter.clone();
+            bestDistSq = distSq;
+            noProgressTicks = 0;
+            stuckTicks = 0;
+            lastPosition = current.clone();
+            repathCooldown = 0;
+        }
 
-        // 偵測是否原地卡住或無法爬升
+        // 剛墊完腳時暫停原版尋路數 tick，避免尋路把村民往旁邊拉下柱子
+        if (pathfindPauseTicks <= 0 && repathCooldown <= 0) {
+            villager.getPathfinder().moveTo(targetCenter, speed);
+            repathCooldown = 8;
+        }
+
+        // 偵測是否原地卡住
         if (lastPosition != null && lastPosition.getWorld().equals(current.getWorld())
                 && lastPosition.distanceSquared(current) < MIN_PROGRESS_DIST_SQ) {
             stuckTicks++;
         } else {
             stuckTicks = 0;
             lastPosition = current.clone();
-            cleanupFarScaffolds(bot, owner, botManager, coreProtect, protection, 3.2);
+            cleanupFarScaffolds(bot, owner, botManager, coreProtect, protection, 4.5);
         }
 
-        if (stuckTicks >= STUCK_BEFORE_SCAFFOLD_TICKS && scaffoldCooldown <= 0) {
-            tryPlaceScaffoldStep(bot, owner, villager, targetCenter, botManager, coreProtect, protection);
+        // 偵測是否在目標附近徘徊但實際沒有靠近（例如在高牆下繞圈）
+        if (distSq + 0.15 < bestDistSq) {
+            bestDistSq = distSq;
+            noProgressTicks = 0;
+        } else {
+            noProgressTicks++;
+        }
+
+        if (shouldTriggerScaffold(stuckTicks, noProgressTicks, scaffoldCooldown)) {
+            boolean placed = tryPlaceScaffoldStep(bot, owner, villager, targetCenter, botManager, coreProtect, protection);
             stuckTicks = 0;
+            noProgressTicks = 0;
             scaffoldCooldown = SCAFFOLD_COOLDOWN_TICKS;
+            if (placed) {
+                bestDistSq = villager.getLocation().distanceSquared(targetCenter);
+                lastPosition = villager.getLocation().clone();
+            }
         }
 
         return false;
     }
 
-    private void tryPlaceScaffoldStep(
+    private boolean tryPlaceScaffoldStep(
             BotInstance bot,
             Player owner,
             Villager villager,
@@ -147,43 +237,98 @@ public final class VillagerMover {
         double dx = targetCenter.getX() - loc.getX();
         double dz = targetCenter.getZ() - loc.getZ();
 
-        // 1. 需要向上爬升：在腳下墊一格並往上跳一格
-        if (dy > 1.2) {
+        // 1. 需要向上爬升：優先在腳下垂直墊柱，並讓村民站上新方塊頂部
+        if (dy > CLIMB_DY_THRESHOLD) {
             Block feetBlock = world.getBlockAt(bx, by, bz);
-            if (isReplaceable(feetBlock) && canPlaceScaffold(owner, feetBlock, protection)) {
-                placeScaffold(bot, owner, villager, feetBlock, botManager, coreProtect);
-                villager.setVelocity(new Vector(0, 0.48, 0));
-                return;
+            if (hasVillagerHeadroom(world, bx, by + 1, bz)
+                    && isReplaceable(feetBlock)
+                    && canPlaceScaffold(owner, feetBlock, protection)) {
+                if (placeScaffold(bot, owner, villager, feetBlock, botManager, coreProtect)) {
+                    liftVillagerOntoBlock(villager, bx, by + 1, bz);
+                    return true;
+                }
             }
-            // 若腳下已有實心，嘗試往上抬升至相鄰側方格
-            int stepX = Integer.compare((int) Math.round(dx), 0);
-            int stepZ = Integer.compare((int) Math.round(dz), 0);
-            Block aheadFeet = world.getBlockAt(bx + stepX, by, bz + stepZ);
-            if (isReplaceable(aheadFeet) && canPlaceScaffold(owner, aheadFeet, protection)) {
-                placeScaffold(bot, owner, villager, aheadFeet, botManager, coreProtect);
-                villager.setVelocity(new Vector(stepX * 0.25, 0.42, stepZ * 0.25));
-                return;
+
+            // 若腳下不可替換或正上方被擋住，改找相鄰可墊升且上方淨空的欄位
+            for (StepOffset offset : candidateStepOffsets(dx, dz)) {
+                int nx = bx + offset.dx();
+                int nz = bz + offset.dz();
+                Block neighborFeet = world.getBlockAt(nx, by, nz);
+                if (hasVillagerHeadroom(world, nx, by + 1, nz)
+                        && isReplaceable(neighborFeet)
+                        && canPlaceScaffold(owner, neighborFeet, protection)) {
+                    if (placeScaffold(bot, owner, villager, neighborFeet, botManager, coreProtect)) {
+                        liftVillagerOntoBlock(villager, nx, by + 1, nz);
+                        return true;
+                    }
+                }
             }
         }
 
         // 2. 水平跨越缺口或低地：在前方腳下一格墊橋
         double horizLen = Math.hypot(dx, dz);
-        if (horizLen > 0.5) {
-            int stepX = (Math.abs(dx) >= Math.abs(dz)) ? (dx > 0 ? 1 : -1) : 0;
-            int stepZ = (Math.abs(dz) > Math.abs(dx)) ? (dz > 0 ? 1 : -1) : 0;
-            Block bridgeBlock = world.getBlockAt(bx + stepX, by - 1, bz + stepZ);
-            if (isReplaceable(bridgeBlock) && canPlaceScaffold(owner, bridgeBlock, protection)) {
-                placeScaffold(bot, owner, villager, bridgeBlock, botManager, coreProtect);
-                villager.setVelocity(new Vector(stepX * 0.32, 0.18, stepZ * 0.32));
-                return;
+        if (horizLen > 0.35) {
+            StepOffset primary = candidateStepOffsets(dx, dz).get(0);
+            int nx = bx + primary.dx();
+            int nz = bz + primary.dz();
+            Block bridgeBlock = world.getBlockAt(nx, by - 1, nz);
+            if (hasVillagerHeadroom(world, nx, by, nz)
+                    && isReplaceable(bridgeBlock)
+                    && canPlaceScaffold(owner, bridgeBlock, protection)) {
+                if (placeScaffold(bot, owner, villager, bridgeBlock, botManager, coreProtect)) {
+                    villager.setVelocity(new Vector(primary.dx() * 0.30, 0.16, primary.dz() * 0.30));
+                    pathfindPauseTicks = 3;
+                    return true;
+                }
             }
             // 若前方有障礙物且目標更高，墊前方同一層幫助跨越
-            Block stepBlock = world.getBlockAt(bx + stepX, by, bz + stepZ);
-            if (dy >= -0.2 && isReplaceable(stepBlock) && canPlaceScaffold(owner, stepBlock, protection)) {
-                placeScaffold(bot, owner, villager, stepBlock, botManager, coreProtect);
-                villager.setVelocity(new Vector(stepX * 0.28, 0.42, stepZ * 0.28));
+            Block stepBlock = world.getBlockAt(nx, by, nz);
+            if (dy >= -0.2
+                    && hasVillagerHeadroom(world, nx, by + 1, nz)
+                    && isReplaceable(stepBlock)
+                    && canPlaceScaffold(owner, stepBlock, protection)) {
+                if (placeScaffold(bot, owner, villager, stepBlock, botManager, coreProtect)) {
+                    liftVillagerOntoBlock(villager, nx, by + 1, nz);
+                    return true;
+                }
             }
         }
+        return false;
+    }
+
+    /**
+     * 將村民穩定抬升至剛墊好的方塊頂面中心，避免被實體方塊擠到旁邊或卡在方塊內。
+     */
+    private void liftVillagerOntoBlock(Villager villager, int blockX, int standY, int blockZ) {
+        villager.getPathfinder().stopPathfinding();
+        Location cur = villager.getLocation();
+        Location standLoc = new Location(villager.getWorld(), blockX + 0.5, standY + 0.02, blockZ + 0.5, cur.getYaw(), cur.getPitch());
+        villager.teleport(standLoc);
+        villager.setVelocity(new Vector(0, 0, 0));
+        pathfindPauseTicks = PILLAR_PATHFIND_PAUSE_TICKS;
+        repathCooldown = PILLAR_PATHFIND_PAUSE_TICKS;
+    }
+
+    /**
+     * 檢查站上 (x, standY, z) 時是否有足夠淨空（村民高 1.95 格）。
+     */
+    private static boolean hasVillagerHeadroom(World world, int x, int standY, int z) {
+        if (standY + 1 >= world.getMaxHeight()) {
+            return false;
+        }
+        Block lower = world.getBlockAt(x, standY, z);
+        Block upper = world.getBlockAt(x, standY + 1, z);
+        return lower.isPassable() && upper.isPassable();
+    }
+
+    private void resetProgressTracking() {
+        stuckTicks = 0;
+        noProgressTicks = 0;
+        lastPosition = null;
+        lastTarget = null;
+        bestDistSq = Double.MAX_VALUE;
+        pathfindPauseTicks = 0;
+        repathCooldown = 0;
     }
 
     private boolean canPlaceScaffold(Player owner, Block block, RegionProtectionBridge protection) {
@@ -261,12 +406,22 @@ public final class VillagerMover {
             return;
         }
         Location vLoc = villager.getLocation();
+        int vx = vLoc.getBlockX();
+        int vy = vLoc.getBlockY();
+        int vz = vLoc.getBlockZ();
         double minDistSq = minDistance * minDistance;
         Deque<ScaffoldBlock> keep = new ArrayDeque<>();
         while (!placedScaffolds.isEmpty()) {
             ScaffoldBlock s = placedScaffolds.pop();
             World w = Bukkit.getWorld(s.worldUuid());
             if (w == null || !w.isChunkLoaded(s.x() >> 4, s.z() >> 4)) {
+                keep.addLast(s);
+                continue;
+            }
+            boolean supportingCurrentPillar = vLoc.getWorld().equals(w)
+                    && s.x() == vx && s.z() == vz
+                    && s.y() < vy && (vy - s.y()) <= MAX_KEEP_COLUMN_HEIGHT;
+            if (supportingCurrentPillar) {
                 keep.addLast(s);
                 continue;
             }
@@ -311,8 +466,7 @@ public final class VillagerMover {
             }
         }
         placedScaffolds.addAll(pending);
-        stuckTicks = 0;
-        lastPosition = null;
+        resetProgressTracking();
     }
 
     private boolean removeScaffoldBlock(
@@ -362,7 +516,8 @@ public final class VillagerMover {
     private static boolean isReplaceable(Block block) {
         Material type = block.getType();
         return type.isAir() || block.isLiquid() || type == Material.SHORT_GRASS || type == Material.TALL_GRASS
-                || type == Material.FERN || type == Material.SNOW;
+                || type == Material.FERN || type == Material.SNOW || type == Material.DEAD_BUSH
+                || type == Material.VINE || type == Material.LIGHT;
     }
 
     public int getActiveScaffoldCount() {
