@@ -1,0 +1,40 @@
+# avillager（聰明的村名）繁體中文語言檔（zh_TW）
+# 若插件更新時新增了新的語言鍵值，系統會自動補上並保留你原有的翻譯內容。
+
+plugin:
+  enabled: "avillager（聰明的村名）已成功啟用！"
+  disabled: "avillager（聰明的村名）已停用並完成資料存檔。"
+  unsupported-version: "不支援的伺服器版本：{version}！本插件目前僅支援：{supported}"
+  adapter-loaded: "偵測到 Minecraft 版本 {version}，已載入適配層：{adapter}"
+  updater-cleanup: "已自動清除前次更新遺留的舊版本插件檔案。"
+  config-updated: "已自動更新 config.yml，新增 {count} 個鍵值（原有設定已保留）：{keys}"
+  lang-updated: "已自動更新語言檔 {file}，新增 {count} 個鍵值（原有翻譯已保留）。"
+
+common:
+  no-permission: "權限不足。"
+  player-only: "此指令僅限玩家使用。"
+  bot-not-found: "找不到指定的隨從：{target}"
+  no-bot: "你尚未召喚任何聰明的村名，請先輸入 /{label} summon。"
+
+command:
+  reload-success: "已重新載入 avillager 設定檔與語言檔（語言：{language}｜上限：{max_bots}｜背包：{inv_size} 格 / {inv_mode}｜更新通道：{channel}）。"
+  reload-config-merged: "已自動補齊 config.yml 新增欄位（原有設定已保留）：{keys}"
+  reload-lang-merged: "已自動補齊語言檔 {file} 的 {count} 個新鍵值（原有翻譯已保留）。"
+  reload-discord-warning: "提醒：discord.enabled 為 true，但尚未填寫 bot-token 或 channel-id。"
+
+  update-no-permission: "權限不足，僅限管理員檢查或安裝更新。"
+  update-not-initialized: "更新模組尚未初始化。"
+  update-disabled: "config.yml 中 updater.enabled 為 false，請先啟用並執行 /{label} reload。"
+  update-channel-current: "目前更新通道：{channel}（用法：/{label} update channel <release|prerelease|all>）"
+  update-channel-invalid: "無效的更新通道，請選擇：release、prerelease 或 all。"
+  update-channel-changed: "已切換並儲存預設更新通道為：{channel}（{key}）。"
+  update-checking: "正在從 GitHub 檢查 MC {mc_version} 的{channel}..."
+  update-header: "=== GitHub 更新檢查（MC {mc_version}｜{channel}）==="
+  update-current-version: "目前版本：{version}"
+  update-latest-version: "最新版本：{tag} [{channel}]（{asset}）"
+
+updater:
+  console-found: "[更新檢查] 發現新版本（{channel}）：{tag}（MC {mc_version}），輸入 /avillager update install 即可更新。"
+  console-latest: "[更新檢查] 目前已是 {channel} 最新版本（{tag}）。"
+  join-found: "[avillager] 偵測到新版本（{channel}）：{tag}（MC {mc_version}）"
+  join-install-hint: "輸入 /avillager update install {channel_key} 即可自動刪除舊檔並更新！"

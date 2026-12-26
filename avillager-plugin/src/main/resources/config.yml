@@ -1,5 +1,9 @@
 # avillager（聰明的村名）設定檔
 # 支援版本：Paper 26.3 / 26.4 / 26.4.1
+# 更新插件時，系統會自動補齊新增的設定欄位並保留你原有的資料。
+
+# 插件介面與訊息語言：zh_TW（繁體中文，預設）、en_US（英文）
+language: zh_TW
 
 max-bots-per-player: 1
 inventory-size: 27

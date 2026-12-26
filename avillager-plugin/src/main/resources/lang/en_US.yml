@@ -1,0 +1,40 @@
+# avillager English language file (en_US)
+# When the plugin adds new keys in future updates, they will be appended automatically while preserving your edits.
+
+plugin:
+  enabled: "avillager has been enabled successfully!"
+  disabled: "avillager has been disabled and all data has been saved."
+  unsupported-version: "Unsupported server version: {version}! Supported versions: {supported}"
+  adapter-loaded: "Detected Minecraft {version}, loaded adapter: {adapter}"
+  updater-cleanup: "Cleaned up leftover JAR file from the previous update."
+  config-updated: "Automatically updated config.yml with {count} new key(s) (existing values preserved): {keys}"
+  lang-updated: "Automatically updated language file {file} with {count} new key(s) (existing translations preserved)."
+
+common:
+  no-permission: "You do not have permission."
+  player-only: "This command can only be used by players."
+  bot-not-found: "Could not find the specified villager bot: {target}"
+  no-bot: "You have not summoned any villager bot yet. Use /{label} summon first."
+
+command:
+  reload-success: "Reloaded avillager config and language files (Language: {language} | Max bots: {max_bots} | Inventory: {inv_size} / {inv_mode} | Update channel: {channel})."
+  reload-config-merged: "Auto-added missing config.yml keys (existing values preserved): {keys}"
+  reload-lang-merged: "Auto-added {count} new key(s) to {file} (existing translations preserved)."
+  reload-discord-warning: "Warning: discord.enabled is true, but bot-token or channel-id is missing."
+
+  update-no-permission: "You do not have permission to check or install updates."
+  update-not-initialized: "Updater module is not initialized."
+  update-disabled: "updater.enabled is false in config.yml. Enable it and run /{label} reload first."
+  update-channel-current: "Current update channel: {channel} (Usage: /{label} update channel <release|prerelease|all>)"
+  update-channel-invalid: "Invalid update channel. Choose one of: release, prerelease, or all."
+  update-channel-changed: "Switched and saved default update channel to: {channel} ({key})."
+  update-checking: "Checking GitHub for MC {mc_version} ({channel})..."
+  update-header: "=== GitHub Update Check (MC {mc_version} | {channel}) ==="
+  update-current-version: "Current version: {version}"
+  update-latest-version: "Latest version: {tag} [{channel}] ({asset})"
+
+updater:
+  console-found: "[Update Check] New version available ({channel}): {tag} (MC {mc_version}). Run /avillager update install to update."
+  console-latest: "[Update Check] You are already on the latest {channel} version ({tag})."
+  join-found: "[avillager] New version available ({channel}): {tag} (MC {mc_version})"
+  join-install-hint: "Run /avillager update install {channel_key} to remove the old JAR and install the update!"
