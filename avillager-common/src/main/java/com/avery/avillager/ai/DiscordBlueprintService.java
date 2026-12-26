@@ -20,13 +20,28 @@ import java.util.regex.Pattern;
  */
 public final class DiscordBlueprintService {
 
-    public record FetchResult(boolean success, String content, String sourceLabel, String errorMessage) {
+    public record FetchResult(
+            boolean success,
+            String content,
+            byte[] rawBytes,
+            String filename,
+            String sourceLabel,
+            String errorMessage
+    ) {
+        public boolean isLitematic() {
+            return LitematicParser.isLitematicFileName(filename) || NbtReader.isGzip(rawBytes);
+        }
+
+        public static FetchResult failure(String errorMessage) {
+            return new FetchResult(false, null, null, null, null, errorMessage);
+        }
     }
 
     public record UploadResult(boolean success, String errorMessage) {
     }
 
     private static final Pattern ATTACHMENT_URL_PATTERN = Pattern.compile("\"url\"\\s*:\\s*\"(https://[^\"]+)\"");
+    private static final Pattern FILENAME_PATTERN = Pattern.compile("\"filename\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
     private static final Pattern CONTENT_PATTERN = Pattern.compile("\"content\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
 
     private final HttpClient httpClient;
@@ -89,13 +104,13 @@ public final class DiscordBlueprintService {
     public CompletableFuture<FetchResult> fetchBlueprintAsync(PluginConfig config, String urlOrMessageId) {
         int maxBytes = config.getDiscordMaxFileBytes();
         if (urlOrMessageId != null && (urlOrMessageId.startsWith("https://") || urlOrMessageId.startsWith("http://"))) {
-            return CompletableFuture.supplyAsync(() -> downloadText(urlOrMessageId.trim(), maxBytes, "指定網址藍圖"));
+            String trimmedUrl = urlOrMessageId.trim();
+            return CompletableFuture.supplyAsync(() -> downloadBlueprint(trimmedUrl, extractFileNameFromUrl(trimmedUrl), maxBytes, "指定網址藍圖"));
         }
 
         if (!config.isDiscordEnabled()) {
             return CompletableFuture.completedFuture(
-                    new FetchResult(false, null, null,
-                            "Discord 頻道讀取尚未啟用。你也可以直接貼上網址：/avillager dc fetch <藍圖網址>")
+                    FetchResult.failure("Discord 頻道讀取尚未啟用。你也可以直接貼上網址：/avillager dc fetch <藍圖網址>")
             );
         }
 
@@ -103,8 +118,7 @@ public final class DiscordBlueprintService {
         String channelId = config.getDiscordChannelId();
         if (token == null || token.isBlank() || channelId == null || channelId.isBlank()) {
             return CompletableFuture.completedFuture(
-                    new FetchResult(false, null, null,
-                            "尚未設定 discord.bot-token 或 discord.channel-id。請至 config.yml 補齊後 /avillager reload。")
+                    FetchResult.failure("尚未設定 discord.bot-token 或 discord.channel-id。請至 config.yml 補齊後 /avillager reload。")
             );
         }
 
@@ -126,16 +140,23 @@ public final class DiscordBlueprintService {
                     .build();
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                return new FetchResult(false, null, null,
-                        "讀取 Discord 頻道失敗（HTTP " + response.statusCode() + "），請確認 Bot Token 與頻道權限。");
+                return FetchResult.failure("讀取 Discord 頻道失敗（HTTP " + response.statusCode() + "），請確認 Bot Token 與頻道權限。");
             }
 
             String json = response.body();
-            // 優先讀取附件網址（例如 .txt / .blueprint 檔案）
+            // 優先讀取附件網址（例如 .litematic / .txt / .blueprint 檔案）
             Matcher attachMatcher = ATTACHMENT_URL_PATTERN.matcher(json);
             if (attachMatcher.find()) {
                 String attachUrl = attachMatcher.group(1).replace("\\/", "/");
-                return downloadText(attachUrl, maxBytes, "Discord 附件藍圖");
+                String filename = extractFileNameFromUrl(attachUrl);
+                Matcher nameMatcher = FILENAME_PATTERN.matcher(json);
+                if (nameMatcher.find()) {
+                    String jsonName = unescapeJson(nameMatcher.group(1)).trim();
+                    if (!jsonName.isEmpty()) {
+                        filename = jsonName;
+                    }
+                }
+                return downloadBlueprint(attachUrl, filename, maxBytes, filename != null ? filename : "Discord 附件藍圖");
             }
 
             // 否則讀取訊息文字內容
@@ -143,19 +164,19 @@ public final class DiscordBlueprintService {
             while (contentMatcher.find()) {
                 String decoded = unescapeJson(contentMatcher.group(1)).trim();
                 if (!decoded.isEmpty()) {
-                    return new FetchResult(true, decoded, "Discord 頻道訊息", null);
+                    return new FetchResult(true, decoded, null, null, "Discord 頻道訊息", null);
                 }
             }
-            return new FetchResult(false, null, null, "Discord 頻道中找不到可用的藍圖訊息或附件。");
+            return FetchResult.failure("Discord 頻道中找不到可用的藍圖訊息或附件。");
         } catch (IOException | InterruptedException ex) {
             if (ex instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
             }
-            return new FetchResult(false, null, null, "連線 Discord 失敗：" + ex.getMessage());
+            return FetchResult.failure("連線 Discord 失敗：" + ex.getMessage());
         }
     }
 
-    private FetchResult downloadText(String url, int maxBytes, String label) {
+    private FetchResult downloadBlueprint(String url, String filename, int maxBytes, String label) {
         try {
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(url))
@@ -164,20 +185,39 @@ public final class DiscordBlueprintService {
                     .build();
             HttpResponse<byte[]> response = httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                return new FetchResult(false, null, null, "下載藍圖失敗（HTTP " + response.statusCode() + "）。");
+                return FetchResult.failure("下載藍圖失敗（HTTP " + response.statusCode() + "）。");
             }
             byte[] body = response.body();
             if (body.length > maxBytes) {
-                return new FetchResult(false, null, null,
-                        "藍圖檔案過大（" + body.length + " bytes，上限 " + maxBytes + " bytes）。");
+                return FetchResult.failure("藍圖檔案過大（" + body.length + " bytes，上限 " + maxBytes + " bytes）。");
             }
-            return new FetchResult(true, new String(body, StandardCharsets.UTF_8), label, null);
+            boolean isBinary = LitematicParser.isLitematicFileName(filename)
+                    || LitematicParser.isLitematicFileName(url)
+                    || NbtReader.isGzip(body);
+            String textContent = isBinary ? null : new String(body, StandardCharsets.UTF_8);
+            return new FetchResult(true, textContent, body, filename, label, null);
         } catch (IllegalArgumentException | IOException | InterruptedException ex) {
             if (ex instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
             }
-            return new FetchResult(false, null, null, "下載藍圖失敗：" + ex.getMessage());
+            return FetchResult.failure("下載藍圖失敗：" + ex.getMessage());
         }
+    }
+
+    private static String extractFileNameFromUrl(String url) {
+        if (url == null || url.isBlank()) {
+            return null;
+        }
+        String clean = url;
+        int q = clean.indexOf('?');
+        if (q >= 0) {
+            clean = clean.substring(0, q);
+        }
+        int slash = clean.lastIndexOf('/');
+        if (slash >= 0 && slash + 1 < clean.length()) {
+            return clean.substring(slash + 1);
+        }
+        return null;
     }
 
     private static String escapeJson(String input) {

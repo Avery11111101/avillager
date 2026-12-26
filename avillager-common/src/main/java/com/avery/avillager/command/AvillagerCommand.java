@@ -8,6 +8,7 @@ import com.avery.avillager.actions.PickupAction;
 import com.avery.avillager.ai.BlueprintTextParser;
 import com.avery.avillager.ai.CommandParser;
 import com.avery.avillager.ai.DiscordBlueprintService;
+import com.avery.avillager.ai.LitematicParser;
 import com.avery.avillager.ai.PromptExporter;
 import com.avery.avillager.api.BotMode;
 import com.avery.avillager.api.InventoryMode;
@@ -545,9 +546,9 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                             player.sendMessage(Component.text(result.errorMessage(), NamedTextColor.RED));
                             return;
                         }
-                        BlueprintTextParser.ParseResult parsed = BlueprintTextParser.parse(
-                                origin, result.content(), result.sourceLabel()
-                        );
+                        BlueprintTextParser.ParseResult parsed = result.isLitematic()
+                                ? LitematicParser.parse(origin, result.rawBytes(), result.sourceLabel())
+                                : BlueprintTextParser.parse(origin, result.content(), result.sourceLabel());
                         if (!parsed.valid()) {
                             player.sendMessage(Component.text("藍圖解析失敗：" + parsed.errorMessage(), NamedTextColor.RED));
                             return;

@@ -100,7 +100,7 @@ public final class BlueprintTextParser {
 
         if (blocks.isEmpty()) {
             return new ParseResult(false, label, List.of(),
-                    "找不到有效的建築方塊資料。支援格式：`BLOCK <dx> <dy> <dz> <material>` 或 `HOUSE ...`。");
+                    "找不到有效的建築方塊資料。支援格式：`.litematic` 附件、`BLOCK <dx> <dy> <dz> <material>` 或 `HOUSE ...`。");
         }
 
         // 由下往上排序，確保地基優先建造
