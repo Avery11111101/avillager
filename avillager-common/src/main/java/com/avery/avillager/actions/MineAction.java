@@ -10,6 +10,7 @@ import com.avery.avillager.core.BotInstance;
 import com.avery.avillager.core.BotManager;
 import com.avery.avillager.core.BotTask;
 import com.avery.avillager.core.InventoryHelper;
+import com.avery.avillager.core.MineJob;
 import com.avery.avillager.core.PluginConfig;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -46,13 +47,13 @@ public class MineAction implements BotTask {
     private final BotManager botManager;
     private final BlockRegion region;
     private final @Nullable Material targetFilter;
+    private final MineJob job;
     private final List<BlockCoord> queue;
     private final Random random = new Random();
     private final VillagerMover mover;
     private final TempObstacleManager tempObstacles = new TempObstacleManager();
 
-    private int index = 0;
-    private int minedCount = 0;
+    private int currentClaimedIndex = -1;
     private int remainingBreakTicks = -1;
     private int swingTimer = 0;
     private int losBlockedTicks = 0;
@@ -69,19 +70,34 @@ public class MineAction implements BotTask {
             BlockRegion region,
             @Nullable Material targetFilter
     ) {
+        this(config, adapter, botManager, new MineJob(region, targetFilter));
+    }
+
+    public MineAction(
+            PluginConfig config,
+            VersionAdapter adapter,
+            BotManager botManager,
+            MineJob job
+    ) {
         this.config = config;
         this.adapter = adapter;
         this.botManager = botManager;
-        this.region = region;
-        this.targetFilter = targetFilter;
-        this.queue = region.toTopDownCoords();
+        this.job = job;
+        this.region = job.getRegion();
+        this.targetFilter = job.getTargetFilter();
+        this.queue = job.getQueue();
         this.mover = new VillagerMover(config.isAllowFreeScaffold());
+    }
+
+    public MineJob getJob() {
+        return job;
     }
 
     @Override
     public void start(BotInstance bot) {
-        this.index = 0;
-        this.minedCount = 0;
+        job.addWorker(bot.getBotId());
+        job.setPaused(false);
+        this.currentClaimedIndex = -1;
         this.warnedPermission = false;
         resetBlockState();
     }
@@ -107,15 +123,17 @@ public class MineAction implements BotTask {
 
         Block targetBlock = findNextTargetBlock(bot, world, owner);
         if (targetBlock == null) {
-            if (index >= queue.size()) {
+            if (job.isCompleted()) {
                 tempObstacles.restoreAll(villager, owner, cp, prot);
                 mover.cleanupAll(bot, owner, botManager, cp, prot);
                 adapter.setMainHandItem(villager, null);
-                owner.sendMessage(Component.text(
-                        "挖掘任務完成！共挖掘 " + minedCount + " 個方塊。",
-                        NamedTextColor.GREEN
-                ));
-                botManager.saveAll();
+                if (job.tryMarkCompletedOnce()) {
+                    owner.sendMessage(Component.text(
+                            "挖掘任務完成！共挖掘 " + job.getMinedCount() + " 個方塊。",
+                            NamedTextColor.GREEN
+                    ));
+                    botManager.saveAll();
+                }
                 bot.setTask(null);
             }
             return;
@@ -148,7 +166,7 @@ public class MineAction implements BotTask {
                 if (losBlockedTicks >= 40) {
                     tempObstacles.restoreAll(villager, owner, cp, prot);
                     losBlockedTicks = 0;
-                    index++;
+                    resolveCurrentBlock();
                 }
                 return;
             }
@@ -161,12 +179,12 @@ public class MineAction implements BotTask {
                     owner.sendMessage(Component.text("偵測到無領地或世界保護權限，隨從將跳過受保護的方塊。", NamedTextColor.RED));
                     warnedPermission = true;
                 }
-                index++;
+                resolveCurrentBlock();
                 return;
             }
             beginMiningBlock(bot, villager, owner, targetBlock);
             if (remainingBreakTicks < 0) {
-                index++;
+                resolveCurrentBlock();
                 return;
             }
         }
@@ -181,14 +199,48 @@ public class MineAction implements BotTask {
         remainingBreakTicks--;
         if (remainingBreakTicks <= 0) {
             finishMiningBlock(bot, villager, owner, targetBlock, world, cp, prot);
-            index++;
+            resolveCurrentBlock();
             resetBlockState();
         }
     }
 
+    private void resolveCurrentBlock() {
+        if (currentClaimedIndex >= 0) {
+            job.markIndexResolved(currentClaimedIndex);
+            currentClaimedIndex = -1;
+        }
+    }
+
     private Block findNextTargetBlock(BotInstance bot, World world, Player owner) {
-        while (index < queue.size()) {
-            BlockCoord coord = queue.get(index);
+        if (currentClaimedIndex >= 0 && currentClaimedIndex < queue.size()) {
+            if (!job.isIndexResolved(currentClaimedIndex)) {
+                BlockCoord claimed = queue.get(currentClaimedIndex);
+                if (!world.isChunkLoaded(claimed.x() >> 4, claimed.z() >> 4)) {
+                    if (!warnedUnloadedChunk) {
+                        owner.sendMessage(Component.text("目標區塊未載入，挖掘任務暫停等待中。", NamedTextColor.YELLOW));
+                        warnedUnloadedChunk = true;
+                    }
+                    job.setPaused(true);
+                    bot.setPaused(true);
+                    return null;
+                }
+                Block block = world.getBlockAt(claimed.x(), claimed.y(), claimed.z());
+                Material type = block.getType();
+                if (!type.isAir() && !block.isLiquid()
+                        && (targetFilter == null || type == targetFilter)
+                        && type.getHardness() >= 0.0f) {
+                    return block;
+                }
+            }
+            job.markIndexResolved(currentClaimedIndex);
+            currentClaimedIndex = -1;
+        }
+
+        for (int i = job.getIndex(); i < queue.size(); i++) {
+            if (job.isIndexResolved(i) || job.isClaimedByOther(i, bot.getBotId())) {
+                continue;
+            }
+            BlockCoord coord = queue.get(i);
             int chunkX = coord.x() >> 4;
             int chunkZ = coord.z() >> 4;
             if (!world.isChunkLoaded(chunkX, chunkZ)) {
@@ -196,6 +248,7 @@ public class MineAction implements BotTask {
                     owner.sendMessage(Component.text("目標區塊未載入，挖掘任務暫停等待中。", NamedTextColor.YELLOW));
                     warnedUnloadedChunk = true;
                 }
+                job.setPaused(true);
                 bot.setPaused(true);
                 return null;
             }
@@ -204,18 +257,21 @@ public class MineAction implements BotTask {
             Block block = world.getBlockAt(coord.x(), coord.y(), coord.z());
             Material type = block.getType();
             if (type.isAir() || block.isLiquid()) {
-                index++;
+                job.markIndexResolved(i);
                 continue;
             }
             if (targetFilter != null && type != targetFilter) {
-                index++;
+                job.markIndexResolved(i);
                 continue;
             }
             if (type.getHardness() < 0.0f) {
-                index++;
+                job.markIndexResolved(i);
                 continue;
             }
-            return block;
+            if (job.claimIndex(i, bot.getBotId())) {
+                currentClaimedIndex = i;
+                return block;
+            }
         }
         return null;
     }
@@ -290,7 +346,7 @@ public class MineAction implements BotTask {
         if (bot.getMode() == BotMode.CREATIVE) {
             block.setType(Material.AIR, true);
             cp.logRemoval(owner.getName(), block.getLocation(), oldType, oldData);
-            minedCount++;
+            job.incrementMinedCount();
             return;
         }
 
@@ -298,7 +354,7 @@ public class MineAction implements BotTask {
         Collection<ItemStack> drops = block.getDrops(tool, villager);
         block.setType(Material.AIR, true);
         cp.logRemoval(owner.getName(), block.getLocation(), oldType, oldData);
-        minedCount++;
+        job.incrementMinedCount();
         tempObstacles.restoreAll(villager, owner, cp, prot);
 
         for (ItemStack drop : drops) {
@@ -344,7 +400,7 @@ public class MineAction implements BotTask {
             }
         }
 
-        if (minedCount % SAVE_EVERY_BLOCKS == 0) {
+        if (job.getMinedCount() % SAVE_EVERY_BLOCKS == 0) {
             botManager.markDirty();
         }
     }
@@ -358,6 +414,11 @@ public class MineAction implements BotTask {
 
     @Override
     public void stop(BotInstance bot) {
+        if (currentClaimedIndex >= 0) {
+            job.releaseClaim(currentClaimedIndex, bot.getBotId());
+            currentClaimedIndex = -1;
+        }
+        job.removeWorker(bot.getBotId());
         LivingEntity villager = bot.getEntity();
         Player owner = Bukkit.getPlayer(bot.getOwnerUuid());
         tempObstacles.restoreAll(villager, owner, botManager.getCoreProtect(), botManager.getProtection());
@@ -366,7 +427,10 @@ public class MineAction implements BotTask {
             BotNavigator.stop(villager);
             adapter.setMainHandItem(villager, null);
         }
-        botManager.saveAll();
+        if (!job.isCompleted() && job.getActiveWorkerCount() == 0) {
+            job.setPaused(true);
+        }
+        botManager.markDirty();
     }
 
     @Override
@@ -377,6 +441,6 @@ public class MineAction implements BotTask {
     @Override
     public String getStatusText() {
         String filterText = (targetFilter == null) ? "全部方塊" : targetFilter.name();
-        return "挖掘中（" + filterText + "，已完成 " + minedCount + " 格）";
+        return "挖掘中（" + filterText + "，已完成 " + job.getMinedCount() + " 格）";
     }
 }

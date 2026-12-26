@@ -1,6 +1,5 @@
 package com.avery.avillager.gui;
 
-import com.avery.avillager.core.BlockRegion;
 import com.avery.avillager.core.BotInstance;
 import com.avery.avillager.core.BotManager;
 import net.kyori.adventure.text.Component;
@@ -104,13 +103,13 @@ public class ControlGui implements InventoryHolder {
                 : bot.getBuildJob();
         inventory.setItem(SLOT_BUILD_MANAGER, buildButton(
                 Material.CRAFTING_TABLE,
-                "建築管理面板",
+                "藍圖與專案管理（含選區）",
                 NamedTextColor.GOLD,
                 List.of(
                         activeJob == null
-                                ? "目前無進行中的建築"
-                                : "保留進度：" + activeJob.getLabel() + "（" + activeJob.formatProgress() + "）",
-                        "管理、暫停、繼續、協作建築或讀取 DC 藍圖"
+                                ? "目前無選中的建築專案"
+                                : "目前專案：" + activeJob.getLabel() + "（" + activeJob.formatProgress() + "）",
+                        "管理專案、固定起點、選區挖掘與大量派出協作"
                 )
         ));
 
@@ -149,36 +148,7 @@ public class ControlGui implements InventoryHolder {
             ));
         }
 
-        BlockRegion region = bot.getRegion();
-        inventory.setItem(SLOT_POS1, buildButton(
-                Material.WOODEN_AXE,
-                "設定選區 Pos1",
-                NamedTextColor.AQUA,
-                List.of(
-                        formatCoordLine("目前", bot.getPos1()),
-                        "將你目前站立位置設為 pos1"
-                )
-        ));
-
-        inventory.setItem(SLOT_POS2, buildButton(
-                Material.IRON_AXE,
-                "設定選區 Pos2",
-                NamedTextColor.AQUA,
-                List.of(
-                        formatCoordLine("目前", bot.getPos2()),
-                        "將你目前站立位置設為 pos2"
-                )
-        ));
-
-        inventory.setItem(SLOT_MINE, buildButton(
-                Material.IRON_PICKAXE,
-                "挖掘選區",
-                NamedTextColor.GOLD,
-                List.of(
-                        region == null ? "尚未設定完整選區" : "目前選區：" + region.formatSummary(),
-                        "點擊開始逐格挖掘選區"
-                )
-        ));
+        // 選區 Pos1 / Pos2 與挖掘選區已移至「藍圖與專案管理」子頁面（SelectionManagerGui）
 
         inventory.setItem(SLOT_HOUSE, buildButton(
                 Material.OAK_PLANKS,
@@ -207,13 +177,6 @@ public class ControlGui implements InventoryHolder {
                 NamedTextColor.GREEN,
                 List.of("目前狀態：" + bot.getStatusText(), "補料後點擊繼續執行")
         ));
-    }
-
-    private static String formatCoordLine(String prefix, org.bukkit.Location loc) {
-        if (loc == null) {
-            return prefix + "：未設定";
-        }
-        return prefix + "：(" + loc.getBlockX() + ", " + loc.getBlockY() + ", " + loc.getBlockZ() + ")";
     }
 
     private ItemStack buildButton(Material material, String name, NamedTextColor color, List<String> loreLines) {

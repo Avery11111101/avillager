@@ -16,6 +16,7 @@ import com.avery.avillager.core.BotInstance;
 import com.avery.avillager.core.BotManager;
 import com.avery.avillager.core.BuildJob;
 import com.avery.avillager.core.InventoryHelper;
+import com.avery.avillager.core.MineJob;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
@@ -47,7 +48,11 @@ public class GuiListener implements Listener {
     @EventHandler
     public void onInventoryClick(InventoryClickEvent event) {
         InventoryHolder holder = event.getInventory().getHolder();
-        if (!(holder instanceof ControlGui) && !(holder instanceof BuildManagerGui)) {
+        if (!(holder instanceof ControlGui)
+                && !(holder instanceof BuildManagerGui)
+                && !(holder instanceof BuildProjectsGui)
+                && !(holder instanceof SelectionManagerGui)
+                && !(holder instanceof CoopDispatchGui)) {
             return;
         }
         event.setCancelled(true);
@@ -58,6 +63,18 @@ public class GuiListener implements Listener {
 
         if (holder instanceof BuildManagerGui buildGui) {
             handleBuildManagerClick(player, buildGui.getOwnerUuid(), buildGui.getBot(), event.getRawSlot(), event.isShiftClick());
+            return;
+        }
+        if (holder instanceof BuildProjectsGui projectsGui) {
+            handleBuildProjectsClick(player, projectsGui, event.getRawSlot(), event.isShiftClick());
+            return;
+        }
+        if (holder instanceof SelectionManagerGui selGui) {
+            handleSelectionManagerClick(player, selGui, event.getRawSlot(), event.isShiftClick());
+            return;
+        }
+        if (holder instanceof CoopDispatchGui coopGui) {
+            handleCoopDispatchClick(player, coopGui, event.getRawSlot());
             return;
         }
 
@@ -118,34 +135,6 @@ public class GuiListener implements Listener {
                 botManager.updateBotMode(bot, next, player);
                 ControlGui.open(player, bot, botManager);
             }
-            case ControlGui.SLOT_POS1 -> {
-                Location loc = player.getLocation().getBlock().getLocation();
-                bot.setPos1(loc);
-                player.sendMessage(Component.text(
-                        "已設定選區點 pos1：(" + loc.getBlockX() + ", " + loc.getBlockY() + ", " + loc.getBlockZ() + ")",
-                        NamedTextColor.AQUA
-                ));
-                ControlGui.open(player, bot, botManager);
-            }
-            case ControlGui.SLOT_POS2 -> {
-                Location loc = player.getLocation().getBlock().getLocation();
-                bot.setPos2(loc);
-                player.sendMessage(Component.text(
-                        "已設定選區點 pos2：(" + loc.getBlockX() + ", " + loc.getBlockY() + ", " + loc.getBlockZ() + ")",
-                        NamedTextColor.AQUA
-                ));
-                ControlGui.open(player, bot, botManager);
-            }
-            case ControlGui.SLOT_MINE -> {
-                BlockRegion region = bot.getRegion();
-                if (region == null) {
-                    player.sendMessage(Component.text("請先設定選區 pos1 與 pos2。", NamedTextColor.YELLOW));
-                    return;
-                }
-                bot.setTask(new MineAction(botManager.getConfig(), botManager.getAdapter(), botManager, region, null));
-                player.sendMessage(Component.text("已開始挖掘選區 " + region.formatSummary(), NamedTextColor.GREEN));
-                player.closeInventory();
-            }
             case ControlGui.SLOT_HOUSE -> {
                 startDefaultHouse(player, bot);
                 player.closeInventory();
@@ -185,6 +174,8 @@ public class GuiListener implements Listener {
         }
 
         switch (slot) {
+            case BuildManagerGui.SLOT_PROJECTS -> BuildProjectsGui.open(player, bot, botManager);
+            case BuildManagerGui.SLOT_SELECTION_MENU -> SelectionManagerGui.open(player, bot, botManager);
             case BuildManagerGui.SLOT_RESUME -> {
                 BotInstance target = (bot != null) ? bot : botManager.getPrimaryBot(ownerUuid);
                 BuildJob job = botManager.getBuildJob(ownerUuid);
@@ -308,33 +299,10 @@ public class GuiListener implements Listener {
             case BuildManagerGui.SLOT_COOP_SUMMON -> {
                 BuildJob job = botManager.getBuildJob(ownerUuid);
                 if (job == null || job.isCompleted()) {
-                    player.sendMessage(Component.text("目前沒有進行中的建築，請先建立木屋或讀取藍圖。", NamedTextColor.YELLOW));
+                    player.sendMessage(Component.text("目前沒有進行中的建築專案，請先建立或切換未完成的專案。", NamedTextColor.YELLOW));
                     return;
                 }
-                int currentCount = botManager.getBotsByOwner(ownerUuid).size();
-                if (currentCount < botManager.getConfig().getMaxBotsPerPlayer()
-                        || player.hasPermission(BotManager.ADMIN_PERMISSION)) {
-                    BotMode summonMode = (bot != null) ? bot.getMode() : BotMode.SURVIVAL;
-                    BotInstance extra = botManager.summonBot(player, summonMode);
-                    if (extra != null) {
-                        extra.setTask(new FillAction(botManager.getConfig(), botManager.getAdapter(), botManager, job));
-                        player.sendMessage(Component.text(
-                                "已召喚協作隨從 " + extra.getShortLabel() + " 加入「" + job.getLabel() + "」！",
-                                NamedTextColor.GREEN
-                        ));
-                    }
-                } else {
-                    player.sendMessage(Component.text(
-                            "已達隨從召喚上限（" + botManager.getConfig().getMaxBotsPerPlayer() + " 隻），將改為召集你現有的隨從一同協作。",
-                            NamedTextColor.YELLOW
-                    ));
-                }
-                int joined = botManager.joinBotsToBuild(player, job);
-                player.sendMessage(Component.text(
-                        "目前共有 " + job.getActiveWorkerCount() + " 隻隨從協作施工（本次新加入 " + joined + " 隻）。",
-                        NamedTextColor.AQUA
-                ));
-                BuildManagerGui.open(player, bot != null ? bot : botManager.getPrimaryBot(ownerUuid), botManager);
+                CoopDispatchGui.open(player, bot, botManager, CoopDispatchGui.TargetType.BUILD);
             }
             case BuildManagerGui.SLOT_BACK -> {
                 if (bot != null) {
@@ -347,6 +315,198 @@ public class GuiListener implements Listener {
                 // 忽略其他格位
             }
         }
+    }
+
+    private void handleBuildProjectsClick(Player player, BuildProjectsGui gui, int slot, boolean shiftClick) {
+        java.util.UUID ownerUuid = gui.getOwnerUuid();
+        BotInstance bot = gui.getBot();
+        if (slot == BuildProjectsGui.SLOT_BACK) {
+            BuildManagerGui.open(player, bot, botManager);
+            return;
+        }
+        java.util.UUID projectId = gui.getProjectIdAtSlot(slot);
+        if (projectId == null) {
+            return;
+        }
+        BuildJob job = botManager.getBuildProjectById(ownerUuid, projectId);
+        if (job == null) {
+            BuildProjectsGui.open(player, bot, botManager);
+            return;
+        }
+        if (shiftClick) {
+            botManager.removeBuildProject(ownerUuid, projectId);
+            player.sendMessage(Component.text("已手動移除建築專案「" + job.getLabel() + "」。", NamedTextColor.GRAY));
+        } else {
+            botManager.selectBuildProject(ownerUuid, projectId);
+            player.sendMessage(Component.text(
+                    "已切換目前專案為「" + job.getLabel() + "」（固定起點：" + job.formatOrigin() + "）。",
+                    NamedTextColor.GREEN
+            ));
+        }
+        BuildProjectsGui.open(player, bot, botManager);
+    }
+
+    private void handleSelectionManagerClick(Player player, SelectionManagerGui gui, int slot, boolean shiftClick) {
+        java.util.UUID ownerUuid = gui.getOwnerUuid();
+        BotInstance bot = gui.getBot();
+        switch (slot) {
+            case SelectionManagerGui.SLOT_POS1 -> {
+                Location loc = player.getLocation().getBlock().getLocation();
+                botManager.setSelectionPos1(ownerUuid, loc);
+                player.sendMessage(Component.text(
+                        "已設定選區 Pos1：(" + loc.getBlockX() + ", " + loc.getBlockY() + ", " + loc.getBlockZ() + ")",
+                        NamedTextColor.AQUA
+                ));
+                SelectionManagerGui.open(player, bot, botManager);
+            }
+            case SelectionManagerGui.SLOT_POS2 -> {
+                Location loc = player.getLocation().getBlock().getLocation();
+                botManager.setSelectionPos2(ownerUuid, loc);
+                player.sendMessage(Component.text(
+                        "已設定選區 Pos2：(" + loc.getBlockX() + ", " + loc.getBlockY() + ", " + loc.getBlockZ() + ")",
+                        NamedTextColor.AQUA
+                ));
+                SelectionManagerGui.open(player, bot, botManager);
+            }
+            case SelectionManagerGui.SLOT_MINE_START -> {
+                MineJob mineJob = ensureMineJob(player, ownerUuid);
+                if (mineJob == null) {
+                    return;
+                }
+                BotInstance target = (bot != null) ? bot : botManager.getPrimaryBot(ownerUuid);
+                if (target == null) {
+                    target = botManager.summonBot(player, BotMode.SURVIVAL);
+                    if (target == null) {
+                        return;
+                    }
+                }
+                target.setTask(new MineAction(botManager.getConfig(), botManager.getAdapter(), botManager, mineJob));
+                player.sendMessage(Component.text("已開始協作挖掘選區 " + mineJob.getRegion().formatSummary(), NamedTextColor.GREEN));
+                SelectionManagerGui.open(player, target, botManager);
+            }
+            case SelectionManagerGui.SLOT_MINE_PAUSE -> {
+                MineJob mineJob = botManager.getMineJob(ownerUuid);
+                if (mineJob == null) {
+                    player.sendMessage(Component.text("目前沒有進行中的挖掘任務。", NamedTextColor.YELLOW));
+                } else {
+                    int stopped = botManager.stopAllWorkersForMine(ownerUuid, mineJob);
+                    player.sendMessage(Component.text("已暫停協作挖掘（已停止 " + stopped + " 隻隨從）。", NamedTextColor.YELLOW));
+                }
+                SelectionManagerGui.open(player, bot, botManager);
+            }
+            case SelectionManagerGui.SLOT_COOP_DISPATCH -> {
+                MineJob mineJob = ensureMineJob(player, ownerUuid);
+                if (mineJob == null) {
+                    return;
+                }
+                CoopDispatchGui.open(player, bot, botManager, CoopDispatchGui.TargetType.MINE);
+            }
+            case SelectionManagerGui.SLOT_CLEAR -> {
+                if (!shiftClick) {
+                    player.sendMessage(Component.text("為避免誤操作，請使用「Shift + 左鍵」點擊以確認清除選區與挖掘任務。", NamedTextColor.YELLOW));
+                    return;
+                }
+                botManager.clearSelection(ownerUuid);
+                player.sendMessage(Component.text("已清除選區座標與挖掘任務。", NamedTextColor.GRAY));
+                SelectionManagerGui.open(player, bot, botManager);
+            }
+            case SelectionManagerGui.SLOT_BACK -> BuildManagerGui.open(player, bot, botManager);
+            default -> {
+            }
+        }
+    }
+
+    private MineJob ensureMineJob(Player player, java.util.UUID ownerUuid) {
+        MineJob existing = botManager.getMineJob(ownerUuid);
+        if (existing != null && !existing.isCompleted()) {
+            return existing;
+        }
+        BlockRegion region = botManager.getSelectionRegion(ownerUuid);
+        if (region == null) {
+            player.sendMessage(Component.text("請先在選區面板設定 Pos1 與 Pos2。", NamedTextColor.YELLOW));
+            return null;
+        }
+        MineJob created = new MineJob(region, null);
+        botManager.setMineJob(ownerUuid, created);
+        return created;
+    }
+
+    private void handleCoopDispatchClick(Player player, CoopDispatchGui gui, int slot) {
+        java.util.UUID ownerUuid = gui.getOwnerUuid();
+        BotInstance bot = gui.getBot();
+        CoopDispatchGui.TargetType targetType = gui.getTargetType();
+
+        if (slot == CoopDispatchGui.SLOT_BACK) {
+            if (targetType == CoopDispatchGui.TargetType.BUILD) {
+                BuildManagerGui.open(player, bot, botManager);
+            } else {
+                SelectionManagerGui.open(player, bot, botManager);
+            }
+            return;
+        }
+
+        if (slot == CoopDispatchGui.SLOT_STOP_ALL) {
+            if (targetType == CoopDispatchGui.TargetType.BUILD) {
+                BuildJob job = botManager.getBuildJob(ownerUuid);
+                int stopped = botManager.stopAllWorkersForBuild(ownerUuid, job);
+                player.sendMessage(Component.text("已停止 " + stopped + " 隻建築協作隨從（專案進度已保留）。", NamedTextColor.YELLOW));
+            } else {
+                MineJob job = botManager.getMineJob(ownerUuid);
+                int stopped = botManager.stopAllWorkersForMine(ownerUuid, job);
+                player.sendMessage(Component.text("已停止 " + stopped + " 隻挖掘協作隨從（選區與進度已保留）。", NamedTextColor.YELLOW));
+            }
+            CoopDispatchGui.open(player, bot, botManager, targetType);
+            return;
+        }
+
+        int requested = switch (slot) {
+            case CoopDispatchGui.SLOT_DISPATCH_1 -> 1;
+            case CoopDispatchGui.SLOT_DISPATCH_3 -> 3;
+            case CoopDispatchGui.SLOT_DISPATCH_5 -> 5;
+            case CoopDispatchGui.SLOT_DISPATCH_10 -> 10;
+            case CoopDispatchGui.SLOT_DISPATCH_ALL -> Integer.MAX_VALUE;
+            default -> 0;
+        };
+        if (requested <= 0) {
+            return;
+        }
+        boolean allowSummon = (requested != Integer.MAX_VALUE);
+        BotMode summonMode = (bot != null) ? bot.getMode() : BotMode.SURVIVAL;
+
+        BotManager.DispatchResult result;
+        if (targetType == CoopDispatchGui.TargetType.BUILD) {
+            BuildJob job = botManager.getBuildJob(ownerUuid);
+            if (job == null || job.isCompleted()) {
+                player.sendMessage(Component.text("目前沒有可施工的建築專案。", NamedTextColor.YELLOW));
+                return;
+            }
+            result = botManager.dispatchBotsToBuild(player, job, requested, summonMode, allowSummon);
+            player.sendMessage(Component.text(
+                    "建築「" + job.getLabel() + "」派遣完成：新召喚 " + result.newlySummoned()
+                            + " 隻、調度現有 " + result.joinedExisting()
+                            + " 隻，目前共 " + result.totalWorkers() + " 隻協作施工！",
+                    NamedTextColor.GREEN
+            ));
+        } else {
+            MineJob job = ensureMineJob(player, ownerUuid);
+            if (job == null) {
+                return;
+            }
+            result = botManager.dispatchBotsToMine(player, job, requested, summonMode, allowSummon);
+            player.sendMessage(Component.text(
+                    job.formatLabel() + " 派遣完成：新召喚 " + result.newlySummoned()
+                            + " 隻、調度現有 " + result.joinedExisting()
+                            + " 隻，目前共 " + result.totalWorkers() + " 隻協作挖掘！",
+                    NamedTextColor.GREEN
+            ));
+        }
+        if (result.hitLimit()) {
+            player.sendMessage(Component.text(
+                    "已達一般玩家隨從上限（" + botManager.getConfig().getMaxBotsPerPlayer() + " 隻）。",
+                    NamedTextColor.YELLOW
+            ));
+        }
+        CoopDispatchGui.open(player, bot != null ? bot : botManager.getPrimaryBot(ownerUuid), botManager, targetType);
     }
 
     private void startDefaultHouse(Player player, BotInstance bot) {

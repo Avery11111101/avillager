@@ -30,24 +30,68 @@ public class BuildJob {
     private final long createdAtMillis;
 
     private final BitSet resolvedIndices = new BitSet();
+    private final BitSet skippedIndices = new BitSet();
+    private final Map<Integer, Long> deferredUntilMillis = new HashMap<>();
+    private final Map<Integer, Integer> retryCountByIndex = new HashMap<>();
     private final Map<Integer, UUID> claimedByBot = new HashMap<>();
     private final Set<UUID> activeWorkers = new HashSet<>();
+
+    private int originX;
+    private int originY;
+    private int originZ;
+    private boolean hasOrigin;
 
     private int index;
     private int placedCount;
     private boolean paused;
     private boolean completed;
+    private boolean completionNotified;
 
     public BuildJob(UUID worldUuid, List<HouseBlueprint.PlannedBlock> plan, String label) {
-        this.jobId = UUID.randomUUID();
+        this(UUID.randomUUID(), worldUuid, plan, label, System.currentTimeMillis());
+    }
+
+    public BuildJob(UUID jobId, UUID worldUuid, List<HouseBlueprint.PlannedBlock> plan, String label, long createdAtMillis) {
+        this.jobId = (jobId != null) ? jobId : UUID.randomUUID();
         this.worldUuid = worldUuid;
         this.plan = (plan == null) ? List.of() : new ArrayList<>(plan);
         this.label = (label == null || label.isBlank()) ? "建築藍圖" : label;
-        this.createdAtMillis = System.currentTimeMillis();
+        this.createdAtMillis = createdAtMillis;
         this.index = 0;
         this.placedCount = 0;
         this.paused = false;
         this.completed = false;
+        this.completionNotified = false;
+        initOriginFromPlan();
+    }
+
+    private void initOriginFromPlan() {
+        int[] min = getMinOrigin();
+        if (min != null) {
+            this.originX = min[0];
+            this.originY = min[1];
+            this.originZ = min[2];
+            this.hasOrigin = true;
+        }
+    }
+
+    public int getOriginX() { return originX; }
+    public int getOriginY() { return originY; }
+    public int getOriginZ() { return originZ; }
+    public boolean hasOrigin() { return hasOrigin; }
+
+    public void setFixedOrigin(int x, int y, int z) {
+        this.originX = x;
+        this.originY = y;
+        this.originZ = z;
+        this.hasOrigin = true;
+    }
+
+    public String formatOrigin() {
+        if (!hasOrigin) {
+            return "未設定";
+        }
+        return "(" + originX + ", " + originY + ", " + originZ + ")";
     }
 
     public UUID getJobId() { return jobId; }
@@ -76,6 +120,23 @@ public class BuildJob {
     public void setPaused(boolean paused) { this.paused = paused; }
 
     public boolean isCompleted() { return completed || index >= plan.size(); }
+    public void setCompleted(boolean completed) { this.completed = completed; }
+
+    /**
+     * 確保多隨從協作完成時，只會廣播一次完成通知。
+     */
+    public boolean tryMarkCompletedOnce() {
+        if (this.completionNotified) {
+            return false;
+        }
+        this.completionNotified = true;
+        markCompleted();
+        return true;
+    }
+
+    public boolean isCompletionNotified() { return completionNotified; }
+    public void setCompletionNotified(boolean completionNotified) { this.completionNotified = completionNotified; }
+
     public void markCompleted() {
         this.completed = true;
         this.paused = false;
@@ -83,6 +144,73 @@ public class BuildJob {
         this.resolvedIndices.set(0, plan.size());
         this.claimedByBot.clear();
         this.activeWorkers.clear();
+        this.deferredUntilMillis.clear();
+    }
+
+    public void markSkipped(int blockIndex) {
+        if (blockIndex >= 0 && blockIndex < plan.size()) {
+            skippedIndices.set(blockIndex);
+            deferredUntilMillis.remove(blockIndex);
+            markIndexResolved(blockIndex);
+        }
+    }
+
+    public boolean isSkipped(int blockIndex) {
+        return blockIndex >= 0 && blockIndex < plan.size() && skippedIndices.get(blockIndex);
+    }
+
+    public int getSkippedCount() {
+        return skippedIndices.cardinality();
+    }
+
+    /**
+     * 將因視線暫時遮擋的方塊延後重試，而非直接永久跳過留下空洞。
+     * 若重試超過 {@code maxRetries} 次，才標記為略過並回傳 {@code false}。
+     */
+    public boolean deferBlock(int blockIndex, UUID botId, long cooldownMillis, int maxRetries) {
+        if (blockIndex < 0 || blockIndex >= plan.size()) {
+            return false;
+        }
+        releaseClaim(blockIndex, botId);
+        int retries = retryCountByIndex.merge(blockIndex, 1, Integer::sum);
+        if (retries > maxRetries) {
+            markSkipped(blockIndex);
+            return false;
+        }
+        deferredUntilMillis.put(blockIndex, System.currentTimeMillis() + Math.max(200L, cooldownMillis));
+        return true;
+    }
+
+    public boolean isDeferredNow(int blockIndex) {
+        Long until = deferredUntilMillis.get(blockIndex);
+        if (until == null) {
+            return false;
+        }
+        if (System.currentTimeMillis() >= until) {
+            deferredUntilMillis.remove(blockIndex);
+            return false;
+        }
+        return true;
+    }
+
+    public boolean hasDeferredBlocks() {
+        return !deferredUntilMillis.isEmpty();
+    }
+
+    /**
+     * 重新開啟尚未正確放置的方塊索引（用於最終驗證補洞）。
+     */
+    public void unresolveIndex(int blockIndex) {
+        if (blockIndex < 0 || blockIndex >= plan.size()) {
+            return;
+        }
+        resolvedIndices.clear(blockIndex);
+        deferredUntilMillis.remove(blockIndex);
+        if (blockIndex < this.index) {
+            this.index = blockIndex;
+        }
+        this.completed = false;
+        this.completionNotified = false;
     }
 
     /**
@@ -305,6 +433,7 @@ public class BuildJob {
             HouseBlueprint.PlannedBlock b = plan.get(i);
             plan.set(i, new HouseBlueprint.PlannedBlock(b.x() + dx, b.y() + dy, b.z() + dz, b.material()));
         }
+        setFixedOrigin(newOriginX, newOriginY, newOriginZ);
         return true;
     }
 
@@ -362,5 +491,17 @@ public class BuildJob {
 
     public String formatProgress() {
         return placedCount + "/" + plan.size();
+    }
+
+    public String getStatusLabel() {
+        if (completed) {
+            return getSkippedCount() > 0
+                    ? "已完成（略過 " + getSkippedCount() + " 格）"
+                    : "已完成（已保留）";
+        }
+        if (paused) {
+            return "已暫停（保留中）";
+        }
+        return activeWorkers.isEmpty() ? "待命中（保留中）" : "施工中";
     }
 }
