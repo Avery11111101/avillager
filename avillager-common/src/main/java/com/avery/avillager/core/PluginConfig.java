@@ -2,6 +2,7 @@ package com.avery.avillager.core;
 
 import com.avery.avillager.api.DropPolicy;
 import com.avery.avillager.api.InventoryMode;
+import com.avery.avillager.updater.UpdateChannel;
 import org.bukkit.configuration.file.FileConfiguration;
 
 /**
@@ -39,6 +40,13 @@ public class PluginConfig {
     private String discordWebhookUrl = "";
     private int discordMaxFileBytes = 524_288;
 
+    private boolean updaterEnabled = true;
+    private UpdateChannel updaterChannel = UpdateChannel.RELEASE;
+    private String updaterRepository = "Avery11111101/avillager";
+    private boolean updaterCheckOnStartup = true;
+    private boolean updaterNotifyAdminOnJoin = true;
+    private long updaterMaxDownloadBytes = 52_428_800L;
+
     public void reload(FileConfiguration config) {
         this.maxBotsPerPlayer = Math.max(1, config.getInt("max-bots-per-player", 1));
         int rawSize = config.getInt("inventory-size", 27);
@@ -70,6 +78,13 @@ public class PluginConfig {
         this.discordChannelId = config.getString("discord.channel-id", "");
         this.discordWebhookUrl = config.getString("discord.webhook-url", "");
         this.discordMaxFileBytes = Math.max(4096, config.getInt("discord.max-file-bytes", 524_288));
+
+        this.updaterEnabled = config.getBoolean("updater.enabled", true);
+        this.updaterChannel = UpdateChannel.fromKey(config.getString("updater.channel", "release"));
+        this.updaterRepository = config.getString("updater.repository", "Avery11111101/avillager");
+        this.updaterCheckOnStartup = config.getBoolean("updater.check-on-startup", true);
+        this.updaterNotifyAdminOnJoin = config.getBoolean("updater.notify-admin-on-join", true);
+        this.updaterMaxDownloadBytes = Math.max(1024L * 1024L, config.getLong("updater.max-download-bytes", 52_428_800L));
     }
 
     public int getMaxBotsPerPlayer() { return maxBotsPerPlayer; }
@@ -98,4 +113,10 @@ public class PluginConfig {
     public String getDiscordChannelId() { return discordChannelId; }
     public String getDiscordWebhookUrl() { return discordWebhookUrl; }
     public int getDiscordMaxFileBytes() { return discordMaxFileBytes; }
+    public boolean isUpdaterEnabled() { return updaterEnabled; }
+    public UpdateChannel getUpdaterChannel() { return updaterChannel; }
+    public String getUpdaterRepository() { return updaterRepository; }
+    public boolean isUpdaterCheckOnStartup() { return updaterCheckOnStartup; }
+    public boolean isUpdaterNotifyAdminOnJoin() { return updaterNotifyAdminOnJoin; }
+    public long getUpdaterMaxDownloadBytes() { return updaterMaxDownloadBytes; }
 }

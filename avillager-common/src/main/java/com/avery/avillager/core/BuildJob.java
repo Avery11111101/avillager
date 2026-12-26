@@ -51,6 +51,7 @@ public class BuildJob {
     public void advanceIndex() { this.index = Math.min(this.index + 1, plan.size()); }
 
     public int getPlacedCount() { return placedCount; }
+    public void setPlacedCount(int placedCount) { this.placedCount = Math.max(0, placedCount); }
     public void incrementPlacedCount() { this.placedCount++; }
 
     public int getTotalCount() { return plan.size(); }

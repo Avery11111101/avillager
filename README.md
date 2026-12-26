@@ -4,6 +4,10 @@
 
 ## 主要功能
 
+- **GitHub 自動更新（可選正式版／預先發布）**：
+  - 自動從 GitHub Releases 抓取符合目前 Minecraft 版本（`26.3` / `26.4` / `26.4.1`）的最新 `.jar`。
+  - 支援切換更新通道：`release`（正式版）、`prerelease`（預先發布）、`all`（最新不限類型）。
+  - 執行更新時驗證檔案完整性（含 `plugin.yml`），直接刪除舊 `.jar` 並以新版本取代（若作業系統鎖定執行中檔案則於重啟時自動清除舊檔）。
 - **多版本獨立打包**：為 `26.3`、`26.4`、`26.4.1` 各別產出獨立的 `.jar`（內建對應適配層與 `api-version`），請依伺服器版本下載安裝。
 - **多隨從辨識與指令選取**：
   - 每隻隨從自動賦予編號（`#1`、`#2`…）並顯示於頭頂名稱，支援 `/avillager rename <名稱>` 自訂名稱。
@@ -73,6 +77,7 @@
 | `/avillager run <AI短指令>` | 解析並執行 AI 回覆的短指令 | `avillager.use` |
 | `/avillager dismiss [編號\|名稱\|all]` | 收回指定或全部隨從（各指令尾端可加 `@編號`） | `avillager.use` |
 | `/avillager mode <survival\|creative>` | 切換隨從生存／創造模式 | `avillager.admin` |
+| `/avillager update <check\|install\|channel> [release\|prerelease\|all]` | 檢查或從 GitHub 自動下載並刪除舊檔取代更新 | `avillager.admin` |
 | `/avillager reload` | 重新載入 `config.yml` | `avillager.admin` |
 
 ## 建置方式
@@ -92,6 +97,11 @@ mvn -B package -Pmc26_4_1 -pl avillager-plugin -am -DskipTests
 產物位置：`avillager-plugin/target/`（`avillager-<版本>-mc26.3.jar`、`avillager-<版本>-mc26.4.jar`、`avillager-<版本>-mc26.4.1.jar`）。
 
 ## 更新日誌 (Changelog)
+
+### v0.1.0（GitHub 自動更新、穩定性修正與 UX 強化）
+- 新增 GitHub 自動更新模組（`UpdateChannel`、`GitHubReleaseParser`、`UpdateStateStore`、`GitHubUpdater`、`UpdateNotifyListener`）：支援依 MC 版本篩選最新 `release` / `prerelease` / `all` 資產、啟動自動檢查、管理員登入通知，並以驗證後刪除舊 `.jar` 取代新檔的方式更新（相容 Windows 鎖檔重啟清除）。
+- 修復核心與行動邏輯 Bug：`tickAll` 快照防止 `ConcurrentModificationException`、建築進度 `BuildJob` 持久化不遺失、`PLAYER` 背包模式擁有者離線不誤吸掉落物、`MineAction` 工具格位競態與未載入區塊同步暫停、`BotProtectionListener` 死亡先回收墊方塊與排除同主人隨從互打、`VillagerMover` 保存並還原原方塊 `BlockData` 與延後回收離線墊方塊、高頻寫檔改用 dirty flag 批次存檔。
+- 強化指令與 GUI 使用體驗：修復 9 個子指令忽略 `@編號` 的問題、`BuildManagerGui` 正確傳入 `botManager` 並支援 `.litematic`、高風險按鈕（收回隨從／清除建築）加入 Shift + 左鍵確認、顯示目前 `pos1`/`pos2` 座標與動態背包格數、GUI 空白格填補玻璃片、強化 Tab 補全前綴過濾與動態方塊材質清單。
 
 ### v0.1.0（建築管理、墊方塊移動、撿物、Discord 藍圖、CoreProtect 與領地保護）
 - 新增 `InventoryHelper`：跨組自動切換建材、即時同步開啟中背包 GUI，並以 `Component.translatable` 依玩家遊戲語言顯示缺少的物品名稱。

@@ -55,3 +55,17 @@ discord:
   webhook-url: ""
   # 讀取 Discord 附件的檔案大小上限（預設 512 KB）
   max-file-bytes: 524288
+
+updater:
+  # 啟用 GitHub 自動檢查與更新功能
+  enabled: true
+  # 更新通道：release（正式版）、prerelease（預先發布）、all（最新，不限正式或預發佈）
+  channel: release
+  # GitHub 儲存庫（owner/repo）
+  repository: Avery11111101/avillager
+  # 伺服器啟動時自動檢查更新
+  check-on-startup: true
+  # 管理員登入時提示可用更新
+  notify-admin-on-join: true
+  # 更新檔下載大小上限（預設 50 MB）
+  max-download-bytes: 52428800

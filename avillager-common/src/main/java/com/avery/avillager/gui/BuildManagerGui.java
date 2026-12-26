@@ -50,6 +50,11 @@ public class BuildManagerGui implements InventoryHolder {
     }
 
     private void populateItems() {
+        ItemStack filler = buildButton(Material.GRAY_STAINED_GLASS_PANE, " ", NamedTextColor.DARK_GRAY, List.of());
+        for (int i = 0; i < inventory.getSize(); i++) {
+            inventory.setItem(i, filler);
+        }
+
         BuildJob job = bot.getBuildJob();
 
         if (job == null) {
@@ -117,7 +122,7 @@ public class BuildManagerGui implements InventoryHolder {
                 Material.TNT,
                 "清除目前建築任務",
                 NamedTextColor.RED,
-                List.of("放棄並移除目前保留的建築進度")
+                List.of("放棄並移除目前保留的建築進度", "需使用 Shift + 左鍵 確認")
         ));
 
         inventory.setItem(SLOT_BACK, buildButton(

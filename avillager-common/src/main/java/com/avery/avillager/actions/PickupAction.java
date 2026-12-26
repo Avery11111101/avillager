@@ -68,10 +68,12 @@ public class PickupAction implements BotTask {
 
         if (scanCooldown > 0) {
             scanCooldown--;
+            return;
         }
 
         Item target = findNearestPickableItem(bot, villager, owner);
         if (target == null) {
+            scanCooldown = 5;
             mover.cleanupFarScaffolds(bot, owner, botManager, cp, prot, 2.8);
             double distSq = villager.getLocation().distanceSquared(owner.getLocation());
             double tpDist = config.getFollowTeleportDistance();
@@ -114,7 +116,7 @@ public class PickupAction implements BotTask {
 
         villager.swingMainHand();
         villager.getWorld().playSound(villager.getLocation(), Sound.ENTITY_ITEM_PICKUP, SoundCategory.NEUTRAL, 0.7f, 1.2f);
-        botManager.saveAll();
+        botManager.markDirty();
     }
 
     private Item findNearestPickableItem(BotInstance bot, Villager villager, Player owner) {

@@ -73,9 +73,11 @@ public class BotProtectionListener implements Listener {
             }
         }
 
-        // 2. 擁有者被其他玩家或怪物攻擊時，通知隨從進入護衛反擊
+        // 2. 擁有者被其他玩家或怪物攻擊時，通知隨從進入護衛反擊（排除自己與同主人的其他隨從）
         if (victim instanceof Player owner && attacker instanceof LivingEntity threat) {
-            if (!threat.getUniqueId().equals(owner.getUniqueId())) {
+            BotInstance threatBot = botManager.getBotByEntity(threat);
+            boolean sameOwnerBot = (threatBot != null && threatBot.getOwnerUuid().equals(owner.getUniqueId()));
+            if (!threat.getUniqueId().equals(owner.getUniqueId()) && !sameOwnerBot) {
                 botManager.notifyOwnerAttacked(owner.getUniqueId(), threat.getUniqueId());
             }
         }
@@ -87,6 +89,9 @@ public class BotProtectionListener implements Listener {
         if (bot == null) {
             return;
         }
+
+        // 先結束任務以回收並歸還暫時墊方塊，再計算死亡掉落或清空背包
+        bot.setTask(null);
 
         Location deathLoc = event.getEntity().getLocation();
         InventoryMode invMode = botManager.getEffectiveInventoryMode(bot.getOwnerUuid());

@@ -19,6 +19,9 @@ import com.avery.avillager.core.BuildJob;
 import com.avery.avillager.gui.BotInventoryGui;
 import com.avery.avillager.gui.BuildManagerGui;
 import com.avery.avillager.gui.ControlGui;
+import com.avery.avillager.updater.GitHubUpdater;
+import com.avery.avillager.updater.UpdateChannel;
+import com.avery.avillager.updater.UpdateInfo;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
@@ -48,17 +51,24 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
     private static final List<String> SUBCOMMANDS = Arrays.asList(
             "summon", "list", "select", "rename", "gui", "build", "inv", "invmode",
             "follow", "pickup", "stop", "resume", "pos1", "pos2",
-            "mine", "fill", "house", "prompt", "dc", "run", "dismiss", "mode", "reload"
+            "mine", "fill", "house", "prompt", "dc", "run", "dismiss", "mode", "update", "reload"
     );
 
     private final JavaPlugin plugin;
     private final BotManager botManager;
     private final DiscordBlueprintService discordService;
+    private final @Nullable GitHubUpdater updater;
 
     public AvillagerCommand(JavaPlugin plugin, BotManager botManager, DiscordBlueprintService discordService) {
+        this(plugin, botManager, discordService, null);
+    }
+
+    public AvillagerCommand(JavaPlugin plugin, BotManager botManager, DiscordBlueprintService discordService,
+                            @Nullable GitHubUpdater updater) {
         this.plugin = plugin;
         this.botManager = botManager;
         this.discordService = discordService;
+        this.updater = updater;
     }
 
     @Override
@@ -70,6 +80,10 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
         }
 
         String sub = args[0].toLowerCase(Locale.ROOT);
+        if (sub.equals("update")) {
+            handleUpdateCommand(sender, label, Arrays.copyOfRange(args, 1, args.length));
+            return true;
+        }
         if (sub.equals("reload")) {
             if (!sender.hasPermission(BotManager.ADMIN_PERMISSION)) {
                 sender.sendMessage(Component.text("權限不足。", NamedTextColor.RED));
@@ -78,7 +92,16 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
             plugin.reloadConfig();
             botManager.getConfig().reload(plugin.getConfig());
             botManager.reloadProtectionSettings();
-            sender.sendMessage(Component.text("已重新載入 avillager 設定檔。", NamedTextColor.GREEN));
+            var cfg = botManager.getConfig();
+            sender.sendMessage(Component.text(
+                    "已重新載入 avillager 設定檔（上限：" + cfg.getMaxBotsPerPlayer()
+                            + "｜背包：" + cfg.getInventorySize() + " 格 / " + cfg.getDefaultInventoryMode().getDisplayName()
+                            + "｜更新通道：" + cfg.getUpdaterChannel().getDisplayName() + "）。",
+                    NamedTextColor.GREEN
+            ));
+            if (cfg.isDiscordEnabled() && (cfg.getDiscordBotToken().isBlank() || cfg.getDiscordChannelId().isBlank())) {
+                sender.sendMessage(Component.text("提醒：discord.enabled 為 true，但尚未填寫 bot-token 或 channel-id。", NamedTextColor.YELLOW));
+            }
             return true;
         }
 
@@ -114,7 +137,7 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                     ));
                 }
             }
-            case "list" -> handleList(player);
+            case "list" -> handleList(player, label);
             case "select" -> {
                 if (args.length < 2) {
                     player.sendMessage(Component.text("用法：/" + label + " select <編號|名稱>", NamedTextColor.YELLOW));
@@ -129,7 +152,7 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                 player.sendMessage(Component.text("已切換預設控制隨從為：" + target.getShortLabel(), NamedTextColor.GREEN));
             }
             case "rename" -> {
-                BotInstance bot = requireBot(player, explicitTarget);
+                BotInstance bot = requireBot(player, explicitTarget, label);
                 if (bot == null) {
                     return true;
                 }
@@ -154,46 +177,46 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                 player.sendMessage(Component.text("已切換背包模式為：" + nextMode.getDisplayName(), NamedTextColor.AQUA));
             }
             case "gui" -> {
-                BotInstance bot = requireBot(player, explicitTarget);
+                BotInstance bot = requireBot(player, explicitTarget, label);
                 if (bot != null) {
                     ControlGui.open(player, bot, botManager);
                 }
             }
             case "build" -> {
-                BotInstance bot = requireBot(player, explicitTarget);
+                BotInstance bot = requireBot(player, explicitTarget, label);
                 if (bot != null) {
                     BuildManagerGui.open(player, bot, botManager);
                 }
             }
             case "inv" -> {
-                BotInstance bot = requireBot(player, explicitTarget);
+                BotInstance bot = requireBot(player, explicitTarget, label);
                 if (bot != null) {
                     BotInventoryGui.open(player, bot, botManager, botManager.getConfig().getInventorySize());
                 }
             }
             case "follow" -> {
-                BotInstance bot = requireBot(player, explicitTarget);
+                BotInstance bot = requireBot(player, explicitTarget, label);
                 if (bot != null) {
                     bot.setTask(new FollowAction(botManager.getConfig()));
                     player.sendMessage(Component.text("隨從 " + bot.getShortLabel() + " 已切換為跟隨護衛模式（建築進度已保留）。", NamedTextColor.GREEN));
                 }
             }
             case "pickup" -> {
-                BotInstance bot = requireBot(player, explicitTarget);
+                BotInstance bot = requireBot(player, explicitTarget, label);
                 if (bot != null) {
                     bot.setTask(new PickupAction(botManager.getConfig(), botManager));
                     player.sendMessage(Component.text("隨從 " + bot.getShortLabel() + " 已切換為撿掉落物模式（建築進度已保留）。", NamedTextColor.AQUA));
                 }
             }
             case "stop" -> {
-                BotInstance bot = requireBot(player, explicitTarget);
+                BotInstance bot = requireBot(player, explicitTarget, label);
                 if (bot != null) {
                     bot.setTask(null);
                     player.sendMessage(Component.text("隨從 " + bot.getShortLabel() + " 已停止並待命。", NamedTextColor.YELLOW));
                 }
             }
             case "resume" -> {
-                BotInstance bot = requireBot(player, explicitTarget);
+                BotInstance bot = requireBot(player, explicitTarget, label);
                 if (bot != null) {
                     BuildJob job = bot.getBuildJob();
                     if (job != null && !job.isCompleted()) {
@@ -213,19 +236,19 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                 }
             }
             case "pos1" -> {
-                BotInstance bot = requireBot(player);
+                BotInstance bot = requireBot(player, explicitTarget, label);
                 if (bot != null) {
                     handleSetPosition(player, bot, true, Arrays.copyOfRange(args, 1, args.length));
                 }
             }
             case "pos2" -> {
-                BotInstance bot = requireBot(player);
+                BotInstance bot = requireBot(player, explicitTarget, label);
                 if (bot != null) {
                     handleSetPosition(player, bot, false, Arrays.copyOfRange(args, 1, args.length));
                 }
             }
             case "mine" -> {
-                BotInstance bot = requireBot(player);
+                BotInstance bot = requireBot(player, explicitTarget, label);
                 if (bot == null) {
                     return true;
                 }
@@ -250,7 +273,7 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                 ));
             }
             case "fill" -> {
-                BotInstance bot = requireBot(player);
+                BotInstance bot = requireBot(player, explicitTarget, label);
                 if (bot == null) {
                     return true;
                 }
@@ -266,7 +289,7 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                 executeFill(player, bot, material, label);
             }
             case "house" -> {
-                BotInstance bot = requireBot(player);
+                BotInstance bot = requireBot(player, explicitTarget, label);
                 if (bot == null) {
                     return true;
                 }
@@ -279,19 +302,19 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                 executeHouse(player, bot, parsed);
             }
             case "prompt" -> {
-                BotInstance bot = requireBot(player);
+                BotInstance bot = requireBot(player, explicitTarget, label);
                 if (bot != null) {
                     player.sendMessage(PromptExporter.createCopyComponent(bot));
                 }
             }
             case "dc" -> {
-                BotInstance bot = requireBot(player);
+                BotInstance bot = requireBot(player, explicitTarget, label);
                 if (bot != null) {
                     handleDiscordCommand(player, bot, Arrays.copyOfRange(args, 1, args.length), label);
                 }
             }
             case "run" -> {
-                BotInstance bot = requireBot(player);
+                BotInstance bot = requireBot(player, explicitTarget, label);
                 if (bot == null) {
                     return true;
                 }
@@ -318,7 +341,7 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                 }
                 BotInstance bot = (args.length >= 2)
                         ? botManager.resolveBotTarget(player.getUniqueId(), args[1])
-                        : requireBot(player, explicitTarget);
+                        : requireBot(player, explicitTarget, label);
                 if (bot == null) {
                     if (args.length >= 2) {
                         player.sendMessage(Component.text("找不到編號或名稱為「" + args[1] + "」的隨從。", NamedTextColor.RED));
@@ -327,14 +350,14 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                 }
                 String shortLabel = bot.getShortLabel();
                 botManager.dismissBot(bot);
-                player.sendMessage(Component.text("已收回聰明村民 " + shortLabel + "。", NamedTextColor.GRAY));
+                player.sendMessage(Component.text("已收回聰明的村名 " + shortLabel + "。", NamedTextColor.GRAY));
             }
             case "mode" -> {
                 if (!player.hasPermission(BotManager.ADMIN_PERMISSION)) {
                     player.sendMessage(Component.text("只有管理員可以切換創造模式。", NamedTextColor.RED));
                     return true;
                 }
-                BotInstance bot = requireBot(player);
+                BotInstance bot = requireBot(player, explicitTarget, label);
                 if (bot == null) {
                     return true;
                 }
@@ -469,15 +492,15 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
         ));
     }
 
-    private void handleList(Player player) {
+    private void handleList(Player player, String label) {
         List<BotInstance> bots = botManager.getBotsByOwner(player.getUniqueId());
         if (bots.isEmpty()) {
-            player.sendMessage(Component.text("你尚未召喚任何聰明村民。", NamedTextColor.YELLOW));
+            player.sendMessage(Component.text("你尚未召喚任何聰明的村名。", NamedTextColor.YELLOW));
             return;
         }
         InventoryMode invMode = botManager.getEffectiveInventoryMode(player.getUniqueId());
         player.sendMessage(Component.text(
-                "=== 你的聰明村民清單（" + bots.size() + " 隻｜背包：" + invMode.getDisplayName() + "）===",
+                "=== 你的聰明的村名清單（" + bots.size() + " 隻｜背包：" + invMode.getDisplayName() + "）===",
                 NamedTextColor.GOLD
         ));
         for (BotInstance bot : bots) {
@@ -496,22 +519,125 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                     selected ? NamedTextColor.GREEN : NamedTextColor.GRAY
             ));
         }
-        player.sendMessage(Component.text("提示：用 /avillager select <編號> 切換預設目標，或在指令尾端加 @編號 指定！", NamedTextColor.DARK_GRAY));
+        player.sendMessage(Component.text("提示：用 /" + label + " select <編號> 切換預設目標，或在指令尾端加 @編號 指定！", NamedTextColor.DARK_GRAY));
     }
 
-    private BotInstance requireBot(Player player) {
-        return requireBot(player, null);
-    }
-
-    private BotInstance requireBot(Player player, BotInstance explicitTarget) {
+    private BotInstance requireBot(Player player, BotInstance explicitTarget, String label) {
         if (explicitTarget != null) {
             return explicitTarget;
         }
         BotInstance bot = botManager.getPrimaryBot(player.getUniqueId());
         if (bot == null) {
-            player.sendMessage(Component.text("你尚未召喚任何聰明村民，請先輸入 /avillager summon。", NamedTextColor.YELLOW));
+            player.sendMessage(Component.text("你尚未召喚任何聰明的村名，請先輸入 /" + label + " summon。", NamedTextColor.YELLOW));
         }
         return bot;
+    }
+
+    private void handleUpdateCommand(CommandSender sender, String label, String[] upArgs) {
+        if (!sender.hasPermission(BotManager.ADMIN_PERMISSION)) {
+            sender.sendMessage(Component.text("權限不足，僅限管理員檢查或安裝更新。", NamedTextColor.RED));
+            return;
+        }
+        if (updater == null) {
+            sender.sendMessage(Component.text("更新模組尚未初始化。", NamedTextColor.RED));
+            return;
+        }
+        var cfg = botManager.getConfig();
+        if (!cfg.isUpdaterEnabled()) {
+            sender.sendMessage(Component.text("config.yml 中 updater.enabled 為 false，請先啟用並執行 /" + label + " reload。", NamedTextColor.YELLOW));
+            return;
+        }
+
+        String action = (upArgs.length == 0) ? "check" : upArgs[0].toLowerCase(Locale.ROOT);
+        if (action.equals("channel")) {
+            if (upArgs.length < 2) {
+                sender.sendMessage(Component.text(
+                        "目前更新通道：" + cfg.getUpdaterChannel().getDisplayName()
+                                + "（用法：/" + label + " update channel <release|prerelease|all>）",
+                        NamedTextColor.AQUA
+                ));
+                return;
+            }
+            UpdateChannel newChannel = UpdateChannel.parseStrict(upArgs[1]);
+            if (newChannel == null) {
+                sender.sendMessage(Component.text("無效的更新通道，請選擇：release、prerelease 或 all。", NamedTextColor.RED));
+                return;
+            }
+            plugin.getConfig().set("updater.channel", newChannel.getKey());
+            plugin.saveConfig();
+            cfg.reload(plugin.getConfig());
+            sender.sendMessage(Component.text("已切換並儲存預設更新通道為：" + newChannel.getDisplayName() + "（" + newChannel.getKey() + "）。", NamedTextColor.GREEN));
+            return;
+        }
+
+        UpdateChannel targetChannel = (upArgs.length >= 2) ? UpdateChannel.parseStrict(upArgs[1]) : cfg.getUpdaterChannel();
+        if (targetChannel == null) {
+            sender.sendMessage(Component.text("無效的更新通道，請選擇：release、prerelease 或 all。", NamedTextColor.RED));
+            return;
+        }
+
+        if (action.equals("check")) {
+            sender.sendMessage(Component.text(
+                    "正在從 GitHub 檢查 MC " + updater.getMcVersion() + " 的" + targetChannel.getDisplayName() + "...",
+                    NamedTextColor.AQUA
+            ));
+            updater.checkForUpdateAsync(cfg, targetChannel).thenAccept(res ->
+                    Bukkit.getScheduler().runTask(plugin, () -> {
+                        if (!res.success()) {
+                            sender.sendMessage(Component.text(res.errorMessage(), NamedTextColor.RED));
+                            return;
+                        }
+                        UpdateInfo latest = res.latest();
+                        sender.sendMessage(Component.text(
+                                "=== GitHub 更新檢查（MC " + res.mcVersion() + "｜" + targetChannel.getDisplayName() + "）===",
+                                NamedTextColor.GOLD
+                        ));
+                        sender.sendMessage(Component.text("目前版本：" + res.currentVersionLabel(), NamedTextColor.GRAY));
+                        sender.sendMessage(Component.text(
+                                "最新版本：" + latest.tagName() + " [" + latest.channelLabel() + "]（" + latest.assetName() + "）",
+                                res.updateAvailable() ? NamedTextColor.GREEN : NamedTextColor.AQUA
+                        ));
+                        if (res.updateAvailable()) {
+                            sender.sendMessage(Component.text(
+                                    "輸入 /" + label + " update install " + targetChannel.getKey() + " 即可刪除舊檔並更新！",
+                                    NamedTextColor.YELLOW
+                            ));
+                        } else {
+                            sender.sendMessage(Component.text("目前已是最新版本。", NamedTextColor.GREEN));
+                        }
+                    })
+            );
+            return;
+        }
+
+        if (action.equals("install") || action.equals("apply")) {
+            sender.sendMessage(Component.text(
+                    "正在下載 MC " + updater.getMcVersion() + " 的" + targetChannel.getDisplayName() + "並準備取代舊檔...",
+                    NamedTextColor.AQUA
+            ));
+            updater.checkForUpdateAsync(cfg, targetChannel).thenCompose(checkRes -> {
+                if (!checkRes.success()) {
+                    return java.util.concurrent.CompletableFuture.completedFuture(
+                            com.avery.avillager.updater.UpdateResult.InstallResult.failure(checkRes.errorMessage())
+                    );
+                }
+                return updater.downloadAndReplaceAsync(cfg, checkRes.latest(), targetChannel);
+            }).thenAccept(installRes ->
+                    Bukkit.getScheduler().runTask(plugin, () -> {
+                        if (installRes.success()) {
+                            sender.sendMessage(Component.text("[更新完成] " + installRes.message(), NamedTextColor.GREEN));
+                        } else {
+                            sender.sendMessage(Component.text("[更新失敗] " + installRes.message(), NamedTextColor.RED));
+                        }
+                    })
+            );
+            return;
+        }
+
+        sender.sendMessage(Component.text(
+                "用法：/" + label + " update <check|install|channel> [release|prerelease|all]",
+                NamedTextColor.YELLOW
+        ));
     }
 
     private void handleDiscordCommand(Player player, BotInstance bot, String[] dcArgs, String label) {
@@ -588,6 +714,7 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage(Component.text("/" + label + " dismiss [編號|名稱|all] - 收回隨從（指令尾端可加 @編號）", NamedTextColor.GRAY));
         if (sender.hasPermission(BotManager.ADMIN_PERMISSION)) {
             sender.sendMessage(Component.text("/" + label + " mode <survival|creative> - 切換模式", NamedTextColor.LIGHT_PURPLE));
+            sender.sendMessage(Component.text("/" + label + " update <check|install|channel> [release|prerelease|all] - GitHub 自動更新", NamedTextColor.LIGHT_PURPLE));
             sender.sendMessage(Component.text("/" + label + " reload - 重新載入設定", NamedTextColor.LIGHT_PURPLE));
         }
     }
@@ -599,27 +726,34 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
         if (args.length == 1) {
             String prefix = args[0].toLowerCase(Locale.ROOT);
             for (String sub : SUBCOMMANDS) {
-                if ((sub.equals("mode") || sub.equals("reload")) && !sender.hasPermission(BotManager.ADMIN_PERMISSION)) {
+                if ((sub.equals("mode") || sub.equals("reload") || sub.equals("update"))
+                        && !sender.hasPermission(BotManager.ADMIN_PERMISSION)) {
+                    continue;
+                }
+                if (sub.equals("invmode") && !botManager.getConfig().isAllowPlayerInventoryModeSwitch()
+                        && !sender.hasPermission(BotManager.ADMIN_PERMISSION)) {
                     continue;
                 }
                 if (sub.startsWith(prefix)) {
                     completions.add(sub);
                 }
             }
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("update")
+                && sender.hasPermission(BotManager.ADMIN_PERMISSION)) {
+            filterPrefix(completions, Arrays.asList("check", "install", "channel"), args[1]);
+        } else if (args.length == 3 && args[0].equalsIgnoreCase("update")
+                && sender.hasPermission(BotManager.ADMIN_PERMISSION)) {
+            filterPrefix(completions, Arrays.asList("release", "prerelease", "all"), args[2]);
         } else if (args.length == 2 && (args[0].equalsIgnoreCase("mode") || args[0].equalsIgnoreCase("summon"))) {
             if (sender.hasPermission(BotManager.ADMIN_PERMISSION)) {
-                completions.addAll(Arrays.asList("survival", "creative"));
+                filterPrefix(completions, Arrays.asList("survival", "creative"), args[1]);
             } else if (args[0].equalsIgnoreCase("summon")) {
-                completions.add("survival");
+                filterPrefix(completions, List.of("survival"), args[1]);
             }
         } else if (args.length >= 2 && (args[0].equalsIgnoreCase("pos1") || args[0].equalsIgnoreCase("pos2"))) {
             if (args.length == 2) {
                 String prefix = args[1].toLowerCase(Locale.ROOT);
-                for (String opt : Arrays.asList("hit", "here", "~")) {
-                    if (opt.startsWith(prefix)) {
-                        completions.add(opt);
-                    }
-                }
+                filterPrefix(completions, Arrays.asList("hit", "here", "~"), prefix);
                 if (sender instanceof Player player) {
                     String xStr = String.valueOf(player.getLocation().getBlockX());
                     if (xStr.startsWith(prefix)) {
@@ -647,38 +781,58 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
             }
         } else if (args.length == 2 && (args[0].equalsIgnoreCase("mine") || args[0].equalsIgnoreCase("fill"))) {
             String prefix = args[1].toLowerCase(Locale.ROOT);
-            for (String sample : Arrays.asList("stone", "cobblestone", "oak_planks", "oak_log", "dirt", "sand", "iron_ore", "coal_ore", "diamond_ore", "deepslate")) {
-                if (sample.startsWith(prefix)) {
-                    completions.add(sample);
+            for (Material mat : Material.values()) {
+                if (!mat.isBlock() || mat.isLegacy() || mat.isAir()) {
+                    continue;
+                }
+                String name = mat.name().toLowerCase(Locale.ROOT);
+                if (name.startsWith(prefix)) {
+                    completions.add(name);
+                    if (completions.size() >= 40) {
+                        break;
+                    }
                 }
             }
         } else if (args.length == 2 && args[0].equalsIgnoreCase("house")) {
-            completions.addAll(Arrays.asList("cottage", "flat"));
+            filterPrefix(completions, Arrays.asList("cottage", "flat"), args[1]);
         } else if (args.length == 2 && args[0].equalsIgnoreCase("dc")) {
-            completions.addAll(Arrays.asList("upload", "fetch"));
+            filterPrefix(completions, Arrays.asList("upload", "fetch"), args[1]);
         } else if (args.length == 2 && args[0].equalsIgnoreCase("invmode")) {
-            completions.addAll(Arrays.asList("shared", "player", "independent"));
+            filterPrefix(completions, Arrays.asList("shared", "player", "independent"), args[1]);
         } else if (args.length == 2 && (args[0].equalsIgnoreCase("select") || args[0].equalsIgnoreCase("dismiss"))
                 && sender instanceof Player player) {
+            List<String> candidates = new ArrayList<>();
             if (args[0].equalsIgnoreCase("dismiss")) {
-                completions.add("all");
+                candidates.add("all");
             }
             for (BotInstance b : botManager.getBotsByOwner(player.getUniqueId())) {
-                completions.add(String.valueOf(b.getBotNumber()));
+                candidates.add(String.valueOf(b.getBotNumber()));
                 if (b.getNickname() != null) {
-                    completions.add(b.getNickname());
+                    candidates.add(b.getNickname());
                 }
             }
+            filterPrefix(completions, candidates, args[1]);
         } else if (args.length >= 2 && args[args.length - 1].startsWith("@") && sender instanceof Player player) {
+            List<String> candidates = new ArrayList<>();
             for (BotInstance b : botManager.getBotsByOwner(player.getUniqueId())) {
-                completions.add("@" + b.getBotNumber());
+                candidates.add("@" + b.getBotNumber());
                 if (b.getNickname() != null) {
-                    completions.add("@" + b.getNickname());
+                    candidates.add("@" + b.getNickname());
                 }
             }
+            filterPrefix(completions, candidates, args[args.length - 1]);
         } else if (args.length == 2 && args[0].equalsIgnoreCase("run")) {
-            completions.addAll(Arrays.asList("FOLLOW", "PICKUP", "STOP", "MINE", "FILL", "HOUSE"));
+            filterPrefix(completions, Arrays.asList("FOLLOW", "PICKUP", "STOP", "MINE", "FILL", "HOUSE"), args[1]);
         }
         return completions;
+    }
+
+    private static void filterPrefix(List<String> target, List<String> candidates, String rawPrefix) {
+        String prefix = rawPrefix.toLowerCase(Locale.ROOT);
+        for (String candidate : candidates) {
+            if (candidate.toLowerCase(Locale.ROOT).startsWith(prefix)) {
+                target.add(candidate);
+            }
+        }
     }
 }
