@@ -1,0 +1,164 @@
+package com.avery.avillager.core;
+
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
+import org.bukkit.Material;
+import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.ItemStack;
+
+import java.util.Iterator;
+import java.util.Map;
+
+/**
+ * 隨從虛擬背包與多語言物品名稱輔助工具。
+ */
+public final class InventoryHelper {
+
+    private InventoryHelper() {
+    }
+
+    /**
+     * 將物品加入隨從背包陣列（先疊加既有同類物品，再填入空格）。
+     *
+     * @return 若背包已滿，回傳尚未放入的剩餘物品；全部放入則回傳 null
+     */
+    public static ItemStack addItem(ItemStack[] inventory, ItemStack toAdd) {
+        if (inventory == null || toAdd == null || toAdd.getType().isAir() || toAdd.getAmount() <= 0) {
+            return null;
+        }
+        ItemStack remaining = toAdd.clone();
+
+        // 先疊加至現有相同物品格位
+        for (int i = 0; i < inventory.length; i++) {
+            ItemStack existing = inventory[i];
+            if (existing == null || !existing.isSimilar(remaining)) {
+                continue;
+            }
+            int space = existing.getMaxStackSize() - existing.getAmount();
+            if (space <= 0) {
+                continue;
+            }
+            int move = Math.min(space, remaining.getAmount());
+            existing.setAmount(existing.getAmount() + move);
+            remaining.setAmount(remaining.getAmount() - move);
+            if (remaining.getAmount() <= 0) {
+                return null;
+            }
+        }
+
+        // 再填入空格位
+        for (int i = 0; i < inventory.length; i++) {
+            if (inventory[i] == null || inventory[i].getType().isAir()) {
+                int move = Math.min(remaining.getMaxStackSize(), remaining.getAmount());
+                ItemStack placed = remaining.clone();
+                placed.setAmount(move);
+                inventory[i] = placed;
+                remaining.setAmount(remaining.getAmount() - move);
+                if (remaining.getAmount() <= 0) {
+                    return null;
+                }
+            }
+        }
+        return remaining;
+    }
+
+    /**
+     * 從隨從背包的所有格位中自動搜尋並消耗 1 個指定材質（跨組自動切換）。
+     *
+     * @return 若成功消耗 1 個則回傳 true；背包完全沒有該材質則回傳 false
+     */
+    public static boolean consumeOne(ItemStack[] inventory, Material material) {
+        if (inventory == null || material == null || material.isAir()) {
+            return false;
+        }
+        for (int i = 0; i < inventory.length; i++) {
+            ItemStack item = inventory[i];
+            if (item == null || item.getType() != material || item.getAmount() <= 0) {
+                continue;
+            }
+            if (item.getAmount() <= 1) {
+                inventory[i] = null;
+            } else {
+                item.setAmount(item.getAmount() - 1);
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * 計算背包中指定材質的總數量（跨所有格位加總）。
+     */
+    public static int countMaterial(ItemStack[] inventory, Material material) {
+        if (inventory == null || material == null || material.isAir()) {
+            return 0;
+        }
+        int total = 0;
+        for (ItemStack item : inventory) {
+            if (item != null && item.getType() == material && item.getAmount() > 0) {
+                total += item.getAmount();
+            }
+        }
+        return total;
+    }
+
+    /**
+     * 判斷背包是否還有任何空位或未滿格位。
+     */
+    public static boolean hasSpaceFor(ItemStack[] inventory, ItemStack sample) {
+        if (inventory == null || sample == null || sample.getType().isAir()) {
+            return false;
+        }
+        for (ItemStack item : inventory) {
+            if (item == null || item.getType().isAir()) {
+                return true;
+            }
+            if (item.isSimilar(sample) && item.getAmount() < item.getMaxStackSize()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 將背包陣列同步寫入指定的開啟中 Bukkit Inventory（避免玩家開著背包時發生不同步）。
+     */
+    public static void syncToOpenInventory(Inventory openInventory, ItemStack[] contents) {
+        if (openInventory == null || contents == null) {
+            return;
+        }
+        int limit = Math.min(openInventory.getSize(), contents.length);
+        for (int i = 0; i < limit; i++) {
+            ItemStack item = contents[i];
+            openInventory.setItem(i, (item == null || item.getAmount() <= 0) ? null : item.clone());
+        }
+    }
+
+    /**
+     * 取得可依玩家用戶端遊戲語言自動翻譯的物品名稱元件（非內部英文 ID）。
+     */
+    public static Component itemName(Material material) {
+        if (material == null) {
+            return Component.text("未知物品");
+        }
+        return Component.translatable(material);
+    }
+
+    /**
+     * 組成多項缺料清單元件，每項皆以玩家遊戲語言顯示。
+     */
+    public static Component formatMissingMaterials(Map<Material, Integer> missing) {
+        Component result = Component.empty();
+        Iterator<Map.Entry<Material, Integer>> it = missing.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<Material, Integer> entry = it.next();
+            result = result
+                    .append(itemName(entry.getKey()).color(NamedTextColor.WHITE))
+                    .append(Component.text(" ×" + entry.getValue(), NamedTextColor.RED));
+            if (it.hasNext()) {
+                result = result.append(Component.text("、", NamedTextColor.GRAY));
+            }
+        }
+        return result;
+    }
+}
