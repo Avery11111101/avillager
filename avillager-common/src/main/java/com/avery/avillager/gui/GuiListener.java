@@ -155,7 +155,7 @@ public class GuiListener implements Listener {
                 player.closeInventory();
             }
             case ControlGui.SLOT_RESUME -> {
-                resumeBuildOrTask(player, bot);
+                botManager.resumeTaskOrBuild(player, bot);
                 player.closeInventory();
             }
             default -> {
@@ -586,8 +586,11 @@ public class GuiListener implements Listener {
     public void onInventoryClose(InventoryCloseEvent event) {
         InventoryHolder holder = event.getInventory().getHolder();
         if (holder instanceof BotInventoryGui invGui) {
+            if (invGui.isInvalidated()) {
+                return;
+            }
             BotInstance bot = invGui.getBot();
-            botManager.commitEffectiveInventory(bot, event.getInventory().getContents());
+            botManager.commitEffectiveInventory(bot, event.getInventory().getContents(), invGui.getOpenedMode());
             botManager.saveAll();
         }
     }

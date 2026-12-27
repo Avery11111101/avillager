@@ -187,9 +187,9 @@ public class MineAction implements BotTask {
                 if (losBlockedTicks >= 40) {
                     restoreNonRegionTempObstacles(villager, owner, cp, prot);
                     losBlockedTicks = 0;
-                    // 視線受阻改為延後重試，絕不永久標記完成以免留下大量殘留方塊
+                    // 視線受阻改為延後重試，超過重試上限後會自動略過避免無窮卡死
                     if (currentClaimedIndex >= 0) {
-                        job.deferBlock(currentClaimedIndex, bot.getBotId(), 2500L);
+                        job.deferBlock(currentClaimedIndex, bot.getBotId(), 2500L, MineJob.DEFAULT_MAX_DEFER_RETRIES);
                         currentClaimedIndex = -1;
                     }
                     resetBlockState();
@@ -205,8 +205,12 @@ public class MineAction implements BotTask {
                     owner.sendMessage(Component.text("偵測到無領地或世界保護權限，隨從將跳過受保護的方塊。", NamedTextColor.RED));
                     warnedPermission = true;
                 }
-                job.incrementSkippedProtectedCount();
-                resolveCurrentBlock();
+                if (currentClaimedIndex >= 0) {
+                    job.markSkipped(currentClaimedIndex);
+                    currentClaimedIndex = -1;
+                } else {
+                    job.incrementSkippedProtectedCount();
+                }
                 return;
             }
             beginMiningBlock(bot, villager, owner, targetBlock);
@@ -263,8 +267,6 @@ public class MineAction implements BotTask {
             currentClaimedIndex = -1;
         }
 
-        int fallbackDeferredIndex = -1;
-        Block fallbackDeferredBlock = null;
         for (int i = job.getIndex(); i < queue.size(); i++) {
             if (job.isIndexResolved(i) || job.isClaimedByOther(i, bot.getBotId())) {
                 continue;
@@ -298,10 +300,6 @@ public class MineAction implements BotTask {
                 continue;
             }
             if (job.isDeferred(i)) {
-                if (fallbackDeferredIndex < 0) {
-                    fallbackDeferredIndex = i;
-                    fallbackDeferredBlock = block;
-                }
                 continue;
             }
             if (job.claimIndex(i, bot.getBotId())) {
@@ -309,11 +307,7 @@ public class MineAction implements BotTask {
                 return block;
             }
         }
-        // 若目前只剩延後重試的方塊，稍後或直接重試其中一格，絕不提早結束任務
-        if (fallbackDeferredIndex >= 0 && job.claimIndex(fallbackDeferredIndex, bot.getBotId())) {
-            currentClaimedIndex = fallbackDeferredIndex;
-            return fallbackDeferredBlock;
-        }
+        // 若剩餘格皆處於延後冷卻，回傳 null 等待冷卻到期，避免無視冷卻反覆重試同一格
         return null;
     }
 
@@ -355,6 +349,9 @@ public class MineAction implements BotTask {
     private int verifyAndReopenRemaining(World world, Player owner, RegionProtectionBridge prot) {
         int reopened = 0;
         for (int i = 0; i < queue.size(); i++) {
+            if (job.isSkipped(i)) {
+                continue;
+            }
             BlockCoord coord = queue.get(i);
             if (!world.isChunkLoaded(coord.x() >> 4, coord.z() >> 4)) {
                 continue;

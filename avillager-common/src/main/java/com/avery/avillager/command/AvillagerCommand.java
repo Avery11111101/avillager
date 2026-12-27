@@ -16,6 +16,7 @@ import com.avery.avillager.core.BlockRegion;
 import com.avery.avillager.core.BotInstance;
 import com.avery.avillager.core.BotManager;
 import com.avery.avillager.core.BuildJob;
+import com.avery.avillager.core.MineJob;
 import com.avery.avillager.core.YamlAutoUpdater;
 import com.avery.avillager.gui.BotInventoryGui;
 import com.avery.avillager.gui.BuildManagerGui;
@@ -313,21 +314,7 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
             case "resume" -> {
                 BotInstance bot = requireBot(player, explicitTarget, label);
                 if (bot != null) {
-                    BuildJob job = botManager.getBuildJob(bot.getOwnerUuid());
-                    if (job != null && !job.isCompleted()) {
-                        if (bot.getCurrentTask() instanceof FillAction fill && fill.getJob() == job) {
-                            job.setPaused(false);
-                            bot.setPaused(false);
-                        } else {
-                            bot.setTask(new FillAction(botManager.getConfig(), botManager.getAdapter(), botManager, job));
-                        }
-                        player.sendMessage(Component.text("已繼續建築「" + job.getLabel() + "」（進度：" + job.formatProgress() + "）。", NamedTextColor.GREEN));
-                    } else if (bot.getCurrentTask() == null) {
-                        player.sendMessage(Component.text("目前沒有可繼續的任務或保留建築。", NamedTextColor.YELLOW));
-                    } else {
-                        bot.setPaused(false);
-                        player.sendMessage(Component.text("已繼續目前任務：" + bot.getStatusText(), NamedTextColor.GREEN));
-                    }
+                    botManager.resumeTaskOrBuild(player, bot);
                 }
             }
             case "pos1" -> {
@@ -347,7 +334,7 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                 if (bot == null) {
                     return true;
                 }
-                BlockRegion region = bot.getRegion();
+                BlockRegion region = resolveSelectionRegion(player, bot);
                 if (region == null) {
                     player.sendMessage(Component.text("請先使用 /" + label + " pos1 與 /" + label + " pos2 設定同一世界的選區。", NamedTextColor.YELLOW));
                     return true;
@@ -363,7 +350,9 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                         return true;
                     }
                 }
-                bot.setTask(new MineAction(botManager.getConfig(), botManager.getAdapter(), botManager, region, filter));
+                MineJob mineJob = new MineJob(region, filter);
+                botManager.setMineJob(player.getUniqueId(), mineJob);
+                bot.setTask(new MineAction(botManager.getConfig(), botManager.getAdapter(), botManager, mineJob));
                 String filterText = (filter == null) ? "全部方塊" : filter.name();
                 player.sendMessage(Component.text(
                         "已開始挖掘選區 " + region.formatSummary() + "（目標：" + filterText + "）。",
@@ -470,8 +459,13 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
         return true;
     }
 
+    private BlockRegion resolveSelectionRegion(Player player, BotInstance bot) {
+        BlockRegion region = botManager.getSelectionRegion(player.getUniqueId());
+        return (region != null) ? region : bot.getRegion();
+    }
+
     private void executeFill(Player player, BotInstance bot, Material material, String label) {
-        BlockRegion region = bot.getRegion();
+        BlockRegion region = resolveSelectionRegion(player, bot);
         if (region == null) {
             player.sendMessage(Component.text("請先使用 /" + label + " pos1 與 /" + label + " pos2 設定同一世界的選區。", NamedTextColor.YELLOW));
             return;
@@ -599,7 +593,7 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                 player.sendMessage(Component.text("已執行 AI 指令：STOP（停止待命）。", NamedTextColor.YELLOW));
             }
             case MINE -> {
-                BlockRegion region = bot.getRegion();
+                BlockRegion region = resolveSelectionRegion(player, bot);
                 if (region == null) {
                     player.sendMessage(Component.text("請先使用 /" + label + " pos1 與 /" + label + " pos2 設定同一世界的選區。", NamedTextColor.YELLOW));
                     return;
@@ -607,7 +601,9 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                 if (isRegionTooLarge(player, region)) {
                     return;
                 }
-                bot.setTask(new MineAction(botManager.getConfig(), botManager.getAdapter(), botManager, region, parsed.material()));
+                MineJob mineJob = new MineJob(region, parsed.material());
+                botManager.setMineJob(player.getUniqueId(), mineJob);
+                bot.setTask(new MineAction(botManager.getConfig(), botManager.getAdapter(), botManager, mineJob));
                 String targetName = (parsed.material() == null) ? "全部方塊" : parsed.material().name();
                 player.sendMessage(Component.text("已執行 AI 指令：MINE " + targetName, NamedTextColor.GREEN));
             }
@@ -671,9 +667,9 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
         }
 
         if (isPos1) {
-            bot.setPos1(target);
+            botManager.setSelectionPos1(player.getUniqueId(), target);
         } else {
-            bot.setPos2(target);
+            botManager.setSelectionPos2(player.getUniqueId(), target);
         }
         String posName = isPos1 ? "pos1" : "pos2";
         player.sendMessage(Component.text(

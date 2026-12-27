@@ -18,14 +18,18 @@ import java.util.UUID;
  */
 public class MineJob {
 
+    public static final int DEFAULT_MAX_DEFER_RETRIES = 4;
+
     private final UUID jobId;
     private final BlockRegion region;
     private final @Nullable Material targetFilter;
     private final List<BlockRegion.BlockCoord> queue;
 
     private final BitSet resolvedIndices = new BitSet();
+    private final BitSet skippedIndices = new BitSet();
     private final Map<Integer, UUID> claimedByBot = new HashMap<>();
     private final Map<Integer, Long> deferredUntilMs = new HashMap<>();
+    private final Map<Integer, Integer> retryCountByIndex = new HashMap<>();
     private final Set<UUID> activeWorkers = new HashSet<>();
 
     private int index = 0;
@@ -70,6 +74,7 @@ public class MineJob {
         this.resolvedIndices.set(0, queue.size());
         this.claimedByBot.clear();
         this.deferredUntilMs.clear();
+        this.retryCountByIndex.clear();
         this.activeWorkers.clear();
         return true;
     }
@@ -144,14 +149,52 @@ public class MineJob {
         }
     }
 
+    public void markSkipped(int blockIndex) {
+        if (blockIndex >= 0 && blockIndex < queue.size()) {
+            boolean newlySkipped = !skippedIndices.get(blockIndex);
+            skippedIndices.set(blockIndex);
+            deferredUntilMs.remove(blockIndex);
+            if (newlySkipped) {
+                skippedProtectedCount++;
+            }
+            markIndexResolved(blockIndex);
+        }
+    }
+
+    public boolean isSkipped(int blockIndex) {
+        return blockIndex >= 0 && blockIndex < queue.size() && skippedIndices.get(blockIndex);
+    }
+
+    public int getSkippedCount() {
+        return skippedIndices.cardinality();
+    }
+
     /**
-     * 將暫時無法挖掘（例如視線受阻）的方塊延後重試，避免永久跳過造成殘留。
+     * 將暫時無法挖掘（例如視線受阻）的方塊延後重試，使用預設重試上限（{@value #DEFAULT_MAX_DEFER_RETRIES} 次）。
      */
     public void deferBlock(int blockIndex, UUID botId, long cooldownMs) {
-        releaseClaim(blockIndex, botId);
-        if (blockIndex >= 0 && blockIndex < queue.size() && !resolvedIndices.get(blockIndex)) {
-            deferredUntilMs.put(blockIndex, System.currentTimeMillis() + Math.max(0L, cooldownMs));
+        deferBlock(blockIndex, botId, cooldownMs, DEFAULT_MAX_DEFER_RETRIES);
+    }
+
+    /**
+     * 將暫時無法挖掘（例如視線受阻）的方塊延後重試，避免永久跳過造成殘留；
+     * 若重試超過 {@code maxRetries} 次仍受阻，則標記為略過並計入 {@link #skippedProtectedCount}，回傳 {@code false}。
+     */
+    public boolean deferBlock(int blockIndex, UUID botId, long cooldownMs, int maxRetries) {
+        if (blockIndex < 0 || blockIndex >= queue.size()) {
+            return false;
         }
+        releaseClaim(blockIndex, botId);
+        if (resolvedIndices.get(blockIndex)) {
+            return false;
+        }
+        int retries = retryCountByIndex.merge(blockIndex, 1, Integer::sum);
+        if (retries > maxRetries) {
+            markSkipped(blockIndex);
+            return false;
+        }
+        deferredUntilMs.put(blockIndex, System.currentTimeMillis() + Math.max(0L, cooldownMs));
+        return true;
     }
 
     public boolean isDeferred(int blockIndex) {
@@ -174,7 +217,9 @@ public class MineJob {
             return;
         }
         resolvedIndices.clear(blockIndex);
+        skippedIndices.clear(blockIndex);
         deferredUntilMs.remove(blockIndex);
+        retryCountByIndex.remove(blockIndex);
         claimedByBot.remove(blockIndex);
         if (blockIndex < index) {
             index = blockIndex;
