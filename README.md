@@ -101,6 +101,11 @@ mvn -B package -Pmc26_4_1 -pl avillager-plugin -am -DskipTests
 
 ## 更新日誌 (Changelog)
 
+### v1.1.6
+- **停用施工方塊物理更新（避免連鎖脫落死迴圈）**：`FillAction` 放置方塊與清除空氣皆改為 `applyPhysics = false`，避免相鄰的雙格高草、火把、告示牌等因方塊更新而脫落或變形，進而觸發無限重開與補放迴圈。
+- **支援雙格高植物上下半部自動配對**：放置 `TALL_GRASS`、`LARGE_FERN`、`SUNFLOWER`、`LILAC`、`ROSE_BUSH`、`PEONY`、`TALL_SEAGRASS` 時，自動依下方是否為同種植物設定 `Bisected.Half.TOP` / `BOTTOM`。
+- **草地與植物等效驗收容錯**：驗收與目標判斷時，若預期為 `TALL_GRASS`／`LARGE_FERN` 而現場為 `SHORT_GRASS`／`FERN`，或預期為 `GRASS_BLOCK`／`DIRT_PATH` 而現場為 `DIRT`，皆視為等效通過，不再反覆重開卡住。
+
 ### v1.1.5
 - **修復建築隨從來回走動並永久鎖死樓層的問題**：當隨從認領方塊後超過 5 秒（100 tick）仍無法抵達時，會自動停止導航、清除舊路徑並釋放認領延後重試（讓其他位置的隨從能接手），超過重試上限則暫時略過並提示座標，避免整層被卡死的認領鎖住。
 - **修正尋路失敗計數被來回踱步重置**：`VillagerMover` 現在只有在實際更靠近目標或成功墊出方塊時才會清除連續重規劃失敗計數；墊方塊脫困失敗時不再歸零計數，確保卡在坑洞或牆角時能正確升級脫困。

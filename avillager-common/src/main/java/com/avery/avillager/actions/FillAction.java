@@ -20,6 +20,7 @@ import org.bukkit.SoundCategory;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.TileState;
+import org.bukkit.block.data.Bisected;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
@@ -376,7 +377,8 @@ public class FillAction implements BotTask {
                 return;
             }
             BlockData oldData = block.getBlockData();
-            block.setType(Material.AIR, true);
+            // 施工期間停用物理更新，避免相鄰雙格草、火把、告示牌等因更新而脫落造成驗收死迴圈
+            block.setType(Material.AIR, false);
             cp.logRemoval(owner.getName(), block.getLocation(), oldType, oldData);
             villager.swingMainHand();
             tempObstacles.restoreAll(villager, owner, cp, prot);
@@ -417,7 +419,7 @@ public class FillAction implements BotTask {
         }
 
         adapter.setMainHandItem(villager, toHandItem(material));
-        block.setType(material, true);
+        placePlannedBlockNoPhysics(block, material);
         cp.logPlacement(owner.getName(), block.getLocation(), material, block.getBlockData());
         villager.swingMainHand();
         world.playSound(blockCenter, block.getBlockSoundGroup().getPlaceSound(), SoundCategory.BLOCKS, 0.8f, 1.0f);
@@ -481,7 +483,7 @@ public class FillAction implements BotTask {
             }
             Material actual = world.getBlockAt(planned.x(), planned.y(), planned.z()).getType();
             Material desired = planned.material();
-            boolean matches = desired.isAir() ? actual.isAir() : actual == desired;
+            boolean matches = isEquivalentForVerify(actual, desired);
             if (!matches) {
                 String desc = formatMismatch(planned, actual, desired);
                 if (job.reopenForVerify(i, MAX_VERIFY_REOPENS)) {
@@ -527,7 +529,7 @@ public class FillAction implements BotTask {
             }
             Material actual = world.getBlockAt(planned.x(), planned.y(), planned.z()).getType();
             Material desired = planned.material();
-            boolean matches = desired.isAir() ? actual.isAir() : actual == desired;
+            boolean matches = isEquivalentForVerify(actual, desired);
             if (!matches) {
                 String desc = formatMismatch(planned, actual, desired);
                 if (job.reopenForVerify(i, MAX_VERIFY_REOPENS)) {
@@ -565,7 +567,7 @@ public class FillAction implements BotTask {
                 if (world.isChunkLoaded(claimed.x() >> 4, claimed.z() >> 4)) {
                     Block block = world.getBlockAt(claimed.x(), claimed.y(), claimed.z());
                     Material desired = claimed.material();
-                    if (desired.isAir() ? block.getType().isAir() : block.getType() == desired) {
+                    if (isEquivalentForVerify(block.getType(), desired)) {
                         job.markIndexResolved(currentClaimedIndex);
                         currentClaimedIndex = -1;
                     } else {
@@ -674,7 +676,7 @@ public class FillAction implements BotTask {
             Material current = block.getType();
             Material desired = candidate.material();
 
-            if (desired.isAir() ? current.isAir() : current == desired) {
+            if (isEquivalentForVerify(current, desired)) {
                 job.markIndexResolved(i);
                 continue;
             }
@@ -730,8 +732,62 @@ public class FillAction implements BotTask {
         return null;
     }
 
+    private static boolean isAirMaterial(Material material) {
+        return material == Material.AIR || material == Material.CAVE_AIR || material == Material.VOID_AIR;
+    }
+
     private static boolean isLiquidMaterial(Material material) {
         return material == Material.WATER || material == Material.LAVA;
+    }
+
+    /**
+     * 以停用物理更新（{@code applyPhysics = false}）方式放置方塊，避免相鄰植物、火把、告示牌等因更新脫落而死迴圈。
+     * 若目標為雙格高植物（如 {@code TALL_GRASS}），自動依下方是否為同種植物設定上／下半部 {@link Bisected.Half}。
+     */
+    private static void placePlannedBlockNoPhysics(Block block, Material material) {
+        block.setType(material, false);
+        if (!isDoubleTallPlant(material)) {
+            return;
+        }
+        BlockData data = block.getBlockData();
+        if (data instanceof Bisected bisected) {
+            Block below = block.getWorld().getBlockAt(block.getX(), block.getY() - 1, block.getZ());
+            bisected.setHalf(below.getType() == material ? Bisected.Half.TOP : Bisected.Half.BOTTOM);
+            block.setBlockData(bisected, false);
+        }
+    }
+
+    /**
+     * 判斷是否為需要配對上下兩半的雙格高植物。
+     */
+    static boolean isDoubleTallPlant(Material material) {
+        if (material == null) {
+            return false;
+        }
+        return switch (material) {
+            case TALL_GRASS, LARGE_FERN, SUNFLOWER, LILAC, ROSE_BUSH, PEONY, TALL_SEAGRASS -> true;
+            default -> false;
+        };
+    }
+
+    /**
+     * 驗收比對：允許部分容易受環境干擾而退化的同類草地／植物（如高草↔短草、草地↔泥土）視為等效通過，
+     * 避免建築卡在無限重開與補放死迴圈。
+     */
+    static boolean isEquivalentForVerify(Material actual, Material desired) {
+        if (desired == null) {
+            return true;
+        }
+        if (isAirMaterial(desired)) {
+            return actual == null || isAirMaterial(actual);
+        }
+        if (actual == desired) {
+            return true;
+        }
+        return (desired == Material.TALL_GRASS && actual == Material.SHORT_GRASS)
+                || (desired == Material.LARGE_FERN && actual == Material.FERN)
+                || (desired == Material.GRASS_BLOCK && actual == Material.DIRT)
+                || (desired == Material.DIRT_PATH && actual == Material.DIRT);
     }
 
     private static ItemStack toHandItem(Material material) {
