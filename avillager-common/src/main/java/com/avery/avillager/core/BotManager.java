@@ -559,6 +559,23 @@ public class BotManager {
     }
 
     /**
+     * 檢查指定座標目前是否為該擁有者建築的暫時墊腳方塊（逐層驗收時略過，避免與鷹架互相衝突）。
+     */
+    public boolean isPersistedBuildScaffold(UUID ownerUuid, UUID worldUuid, int x, int y, int z) {
+        List<com.avery.avillager.actions.VillagerMover.ScaffoldBlock> list = buildScaffoldsByOwner.get(ownerUuid);
+        if (list == null || list.isEmpty() || worldUuid == null) {
+            return false;
+        }
+        for (com.avery.avillager.actions.VillagerMover.ScaffoldBlock scaffold : list) {
+            if (scaffold.x() == x && scaffold.y() == y && scaffold.z() == z
+                    && worldUuid.equals(scaffold.worldUuid())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * 清除並還原該擁有者名下所有持久化的建築暫時墊腳方塊（若區塊未載入則保留待下次載入時清理）。
      */
     public void cleanupPersistedBuildScaffolds(Player owner, BuildJob keepJob) {

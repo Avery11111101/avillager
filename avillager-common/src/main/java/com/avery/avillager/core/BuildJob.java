@@ -35,6 +35,7 @@ public class BuildJob {
     private final Map<Integer, Integer> retryCountByIndex = new HashMap<>();
     private final Map<Integer, UUID> claimedByBot = new HashMap<>();
     private final Set<UUID> activeWorkers = new HashSet<>();
+    private final Set<Integer> verifiedLayers = new HashSet<>();
 
     private int originX;
     private int originY;
@@ -47,6 +48,7 @@ public class BuildJob {
     private boolean completed;
     private boolean completionNotified;
     private long lastIdleWarnMillis;
+    private long lastLayerWarnMillis;
 
     public record PendingSummary(int unresolved, int deferred, int claimedByOther) {
     }
@@ -149,7 +151,9 @@ public class BuildJob {
         this.claimedByBot.clear();
         this.activeWorkers.clear();
         this.deferredUntilMillis.clear();
+        this.verifiedLayers.clear();
         this.lastIdleWarnMillis = 0L;
+        this.lastLayerWarnMillis = 0L;
     }
 
     public void markSkipped(int blockIndex) {
@@ -225,14 +229,83 @@ public class BuildJob {
     }
 
     /**
+     * 取得游標之後所有尚未完成的方塊中最低的 Y 層；若已全數完成則回傳 {@code null}。
+     * 確保單人與協作模式都必須完成並驗收該層後，才允許進入上一層。
+     */
+    public Integer getLowestUnresolvedLayerY() {
+        Integer minY = null;
+        for (int i = index; i < plan.size(); i++) {
+            if (resolvedIndices.get(i)) {
+                continue;
+            }
+            int y = plan.get(i).y();
+            if (minY == null || y < minY) {
+                minY = y;
+            }
+        }
+        return minY;
+    }
+
+    /**
+     * 取得指定 Y 層以下（不含 {@code maxExclusiveY}）尚未驗收的最低層；
+     * 若全部較低樓層皆已驗收則回傳 {@code null}。
+     */
+    public Integer getUnverifiedLayerBelow(int maxExclusiveY) {
+        Integer lowest = null;
+        for (HouseBlueprint.PlannedBlock block : plan) {
+            int y = block.y();
+            if (y < maxExclusiveY && !verifiedLayers.contains(y)) {
+                if (lowest == null || y < lowest) {
+                    lowest = y;
+                }
+            }
+        }
+        return lowest;
+    }
+
+    public boolean isLayerVerified(int y) {
+        return verifiedLayers.contains(y);
+    }
+
+    public boolean tryMarkLayerVerifiedOnce(int y) {
+        return verifiedLayers.add(y);
+    }
+
+    public void clearLayerVerified(int y) {
+        verifiedLayers.remove(y);
+    }
+
+    /**
+     * 節流控制：每層驗收缺失提示冷卻。
+     */
+    public boolean tryConsumeLayerWarnCooldown(long cooldownMillis) {
+        long now = System.currentTimeMillis();
+        if (now - lastLayerWarnMillis < Math.max(1000L, cooldownMillis)) {
+            return false;
+        }
+        lastLayerWarnMillis = now;
+        return true;
+    }
+
+    /**
      * 統計游標之後尚未完成的方塊狀態（用於診斷是否全部陷入暫緩或被他人認領）。
      */
     public PendingSummary getPendingSummary(UUID botId) {
+        return getPendingSummary(botId, null);
+    }
+
+    /**
+     * 統計游標之後尚未完成的方塊狀態，可指定只統計特定 {@code layerY}。
+     */
+    public PendingSummary getPendingSummary(UUID botId, Integer layerY) {
         int unresolved = 0;
         int deferred = 0;
         int claimedByOther = 0;
         for (int i = index; i < plan.size(); i++) {
             if (resolvedIndices.get(i)) {
+                continue;
+            }
+            if (layerY != null && plan.get(i).y() != layerY) {
                 continue;
             }
             unresolved++;
@@ -266,6 +339,7 @@ public class BuildJob {
         }
         resolvedIndices.clear(blockIndex);
         deferredUntilMillis.remove(blockIndex);
+        verifiedLayers.remove(plan.get(blockIndex).y());
         if (blockIndex < this.index) {
             this.index = blockIndex;
         }
@@ -493,6 +567,7 @@ public class BuildJob {
             HouseBlueprint.PlannedBlock b = plan.get(i);
             plan.set(i, new HouseBlueprint.PlannedBlock(b.x() + dx, b.y() + dy, b.z() + dz, b.material()));
         }
+        verifiedLayers.clear();
         setFixedOrigin(newOriginX, newOriginY, newOriginZ);
         return true;
     }

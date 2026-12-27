@@ -251,4 +251,46 @@ class BuildJobTest {
         assertTrue(job.tryConsumeIdleWarnCooldown(5000L));
         assertFalse(job.tryConsumeIdleWarnCooldown(5000L));
     }
+
+    @Test
+    void layerGateAndVerificationTrackLowestUnresolvedLayer() {
+        BuildJob job = new BuildJob(
+                UUID.randomUUID(),
+                List.of(
+                        new HouseBlueprint.PlannedBlock(0, -60, 0, Material.STONE),
+                        new HouseBlueprint.PlannedBlock(1, -60, 0, Material.STONE),
+                        new HouseBlueprint.PlannedBlock(0, -59, 0, Material.OAK_PLANKS),
+                        new HouseBlueprint.PlannedBlock(0, -58, 0, Material.BRICKS)
+                ),
+                "逐層驗收測試"
+        );
+        UUID bot = UUID.randomUUID();
+        job.addWorker(bot);
+
+        // 即使第 0 格暫緩重試，最低未完成層仍必須鎖定在 -60
+        assertEquals(-60, job.getLowestUnresolvedLayerY());
+        assertTrue(job.deferBlock(0, bot, 2000L, 4));
+        assertEquals(-60, job.getLowestUnresolvedLayerY());
+
+        BuildJob.PendingSummary layerSummary = job.getPendingSummary(bot, -60);
+        assertEquals(2, layerSummary.unresolved());
+        assertEquals(1, layerSummary.deferred());
+
+        // 完成 -60 層後，應出現 -60 為未驗收較低樓層
+        job.markIndexResolved(0);
+        job.markIndexResolved(1);
+        assertEquals(-59, job.getLowestUnresolvedLayerY());
+        assertEquals(-60, job.getUnverifiedLayerBelow(-59));
+
+        // 多隨從同時驗收時只回傳一次 true
+        assertTrue(job.tryMarkLayerVerifiedOnce(-60));
+        assertFalse(job.tryMarkLayerVerifiedOnce(-60));
+        assertTrue(job.isLayerVerified(-60));
+        assertNull(job.getUnverifiedLayerBelow(-59));
+
+        // 重新開啟 -60 層缺格時，必須清除該層已驗收標記並退回 -60
+        job.unresolveIndex(1);
+        assertFalse(job.isLayerVerified(-60));
+        assertEquals(-60, job.getLowestUnresolvedLayerY());
+    }
 }

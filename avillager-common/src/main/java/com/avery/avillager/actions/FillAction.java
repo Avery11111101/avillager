@@ -225,17 +225,19 @@ public class FillAction implements BotTask {
                     if (pruned > 0) {
                         return;
                     }
-                    BuildJob.PendingSummary summary = job.getPendingSummary(bot.getBotId());
+                    BuildJob.PendingSummary summary = job.getPendingSummary(bot.getBotId(), job.getLowestUnresolvedLayerY());
                     if (summary.unresolved() == 0) {
                         job.markIndexResolved(job.getIndex());
                         return;
                     }
                     if (job.tryConsumeIdleWarnCooldown(IDLE_WARN_COOLDOWN_MS)) {
+                        Integer lockedLayerY = job.getLowestUnresolvedLayerY();
+                        String layerLabel = (lockedLayerY != null) ? ("第 " + lockedLayerY + " 層") : "目前";
                         owner.sendMessage(Component.text(
-                                "建築「" + job.getLabel() + "」目前有 " + summary.unresolved()
+                                "建築「" + job.getLabel() + "」" + layerLabel + "尚有 " + summary.unresolved()
                                         + " 格待施工暫停分配（延後重試 " + summary.deferred()
                                         + " 格、其他隨從認領中 " + summary.claimedByOther()
-                                        + " 格）。系統將自動重試，若持續停住請確認目標周圍是否被方塊遮擋視線。",
+                                        + " 格），已鎖定樓層等待補齊後再往上蓋。",
                                 NamedTextColor.YELLOW
                         ));
                     }
@@ -422,6 +424,36 @@ public class FillAction implements BotTask {
         return reopened;
     }
 
+    /**
+     * 逐層即時驗收：檢查指定 Y 層已載入區塊內所有非略過方塊是否與藍圖一致。
+     * 略過暫時墊腳方塊（鷹架），避免施工途中誤判與鷹架衝突。
+     */
+    private int verifyAndReopenLayer(World world, UUID ownerUuid, int layerY) {
+        List<HouseBlueprint.PlannedBlock> plan = job.getPlan();
+        int reopened = 0;
+        UUID worldUuid = job.getWorldUuid();
+        for (int i = 0; i < plan.size(); i++) {
+            HouseBlueprint.PlannedBlock planned = plan.get(i);
+            if (planned.y() != layerY || job.isSkipped(i)) {
+                continue;
+            }
+            if (!world.isChunkLoaded(planned.x() >> 4, planned.z() >> 4)) {
+                continue;
+            }
+            if (botManager.isPersistedBuildScaffold(ownerUuid, worldUuid, planned.x(), planned.y(), planned.z())) {
+                continue;
+            }
+            Material actual = world.getBlockAt(planned.x(), planned.y(), planned.z()).getType();
+            Material desired = planned.material();
+            boolean matches = desired.isAir() ? actual.isAir() : actual == desired;
+            if (!matches) {
+                job.unresolveIndex(i);
+                reopened++;
+            }
+        }
+        return reopened;
+    }
+
     private HouseBlueprint.PlannedBlock findNextTarget(World world, Player owner, BotInstance bot) {
         List<HouseBlueprint.PlannedBlock> plan = job.getPlan();
 
@@ -452,9 +484,40 @@ public class FillAction implements BotTask {
             }
         }
 
+        // 嚴格逐層鎖定：先找出目前最低尚未完成的 Y 層，並驗證所有較低樓層已真正完成
+        Integer currentLayerY = job.getLowestUnresolvedLayerY();
+        if (currentLayerY == null) {
+            return null;
+        }
+        Integer unverifiedLayerY = job.getUnverifiedLayerBelow(currentLayerY);
+        while (unverifiedLayerY != null) {
+            int reopened = verifyAndReopenLayer(world, bot.getOwnerUuid(), unverifiedLayerY);
+            if (reopened > 0) {
+                if (job.tryConsumeLayerWarnCooldown(IDLE_WARN_COOLDOWN_MS)) {
+                    owner.sendMessage(Component.text(
+                            "建築「" + job.getLabel() + "」第 " + unverifiedLayerY + " 層驗收發現 "
+                                    + reopened + " 格未完成或材質不符，已重新開啟並優先補齊。",
+                            NamedTextColor.YELLOW
+                    ));
+                }
+                botManager.markDirty();
+                currentLayerY = job.getLowestUnresolvedLayerY();
+                if (currentLayerY == null) {
+                    return null;
+                }
+                break;
+            }
+            if (job.tryMarkLayerVerifiedOnce(unverifiedLayerY)) {
+                owner.sendMessage(Component.text(
+                        "建築「" + job.getLabel() + "」第 " + unverifiedLayerY + " 層已驗收通過，進入第 " + currentLayerY + " 層。",
+                        NamedTextColor.GREEN
+                ));
+            }
+            unverifiedLayerY = job.getUnverifiedLayerBelow(currentLayerY);
+        }
+
         boolean spreadAcrossWorkers = job.getActiveWorkerCount() > 1;
         List<Integer> eligible = spreadAcrossWorkers ? new ArrayList<>() : null;
-        Integer targetLayerY = null;
         int deferredLiquidIndex = -1;
         boolean hitUnloadedChunk = false;
 
@@ -463,22 +526,12 @@ public class FillAction implements BotTask {
                 continue;
             }
             HouseBlueprint.PlannedBlock candidate = plan.get(i);
-            if (spreadAcrossWorkers && targetLayerY != null) {
-                if (candidate.y() > targetLayerY + 1 || eligible.size() >= SPREAD_SCAN_LIMIT) {
-                    break;
-                }
-                if (candidate.y() > targetLayerY && eligible.size() >= 2) {
-                    break;
-                }
+            // 僅允許施工目前最低未完成層，禁止跨越到上一層把底層包住
+            if (candidate.y() != currentLayerY) {
+                continue;
             }
-            // 若準備升到下一層但目前層尚有暫緩的液體方塊（如水/岩漿），先回頭放完液體
-            if (!spreadAcrossWorkers && deferredLiquidIndex >= 0
-                    && candidate.y() > plan.get(deferredLiquidIndex).y()) {
-                if (job.claimIndex(deferredLiquidIndex, bot.getBotId())) {
-                    currentClaimedIndex = deferredLiquidIndex;
-                    return plan.get(deferredLiquidIndex);
-                }
-                deferredLiquidIndex = -1;
+            if (spreadAcrossWorkers && eligible.size() >= SPREAD_SCAN_LIMIT) {
+                break;
             }
             int chunkX = candidate.x() >> 4;
             int chunkZ = candidate.z() >> 4;
@@ -525,9 +578,6 @@ public class FillAction implements BotTask {
                     return candidate;
                 }
             } else {
-                if (targetLayerY == null) {
-                    targetLayerY = candidate.y();
-                }
                 eligible.add(i);
             }
         }
