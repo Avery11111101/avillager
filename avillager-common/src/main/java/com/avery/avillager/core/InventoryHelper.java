@@ -73,6 +73,42 @@ public final class InventoryHelper {
     }
 
     /**
+     * 將僅能作為方塊存在、無法直接放入背包的材質（如牆上火把、牆上告示牌、紅石線等）
+     * 轉為對應的背包物品材質，確保缺料統計與生存模式扣料可正確識別。
+     */
+    public static Material toInventoryMaterial(Material material) {
+        if (material == null) {
+            return null;
+        }
+        String mappedName = toInventoryMaterialName(material.name());
+        if (mappedName.equals(material.name())) {
+            return material;
+        }
+        Material candidate = Material.matchMaterial(mappedName);
+        if (candidate != null && candidate.isItem()) {
+            return candidate;
+        }
+        return material;
+    }
+
+    /**
+     * 將無法直接放入背包的方塊材質名稱映射為對應的物品材質名稱。
+     */
+    static String toInventoryMaterialName(String name) {
+        if (name == null || name.isEmpty()) {
+            return name;
+        }
+        return switch (name) {
+            case "WALL_TORCH" -> "TORCH";
+            case "SOUL_WALL_TORCH" -> "SOUL_TORCH";
+            case "REDSTONE_WALL_TORCH" -> "REDSTONE_TORCH";
+            case "REDSTONE_WIRE" -> "REDSTONE";
+            case "TRIPWIRE" -> "STRING";
+            default -> name.contains("_WALL_") ? name.replace("_WALL_", "_") : name;
+        };
+    }
+
+    /**
      * 從隨從背包的所有格位中自動搜尋並消耗 1 個指定材質，略過正被其他隨從鎖定的格位。
      *
      * @return 若成功消耗 1 個則回傳 true；背包完全沒有可用的該材質則回傳 false
@@ -81,12 +117,13 @@ public final class InventoryHelper {
         if (inventory == null || material == null || material.isAir()) {
             return false;
         }
+        Material target = toInventoryMaterial(material);
         for (int i = 0; i < inventory.length; i++) {
             if (isSlotLocked != null && isSlotLocked.test(i)) {
                 continue;
             }
             ItemStack item = inventory[i];
-            if (item == null || item.getType() != material || item.getAmount() <= 0) {
+            if (item == null || item.getType() != target || item.getAmount() <= 0) {
                 continue;
             }
             if (item.getAmount() <= 1) {
@@ -106,9 +143,10 @@ public final class InventoryHelper {
         if (inventory == null || material == null || material.isAir()) {
             return 0;
         }
+        Material target = toInventoryMaterial(material);
         int total = 0;
         for (ItemStack item : inventory) {
-            if (item != null && item.getType() == material && item.getAmount() > 0) {
+            if (item != null && item.getType() == target && item.getAmount() > 0) {
                 total += item.getAmount();
             }
         }

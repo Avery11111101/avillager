@@ -534,8 +534,9 @@ public class FillAction implements BotTask {
         if (material == null || material.isAir()) {
             return null;
         }
-        if (material.isItem()) {
-            return new ItemStack(material);
+        Material invMat = InventoryHelper.toInventoryMaterial(material);
+        if (invMat != null && invMat.isItem()) {
+            return new ItemStack(invMat);
         }
         return switch (material) {
             case WATER -> new ItemStack(Material.WATER_BUCKET);

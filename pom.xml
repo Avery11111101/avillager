@@ -6,7 +6,7 @@
 
     <groupId>com.avery.avillager</groupId>
     <artifactId>avillager-parent</artifactId>
-    <version>1.0.1</version>
+    <version>1.0.2</version>
     <packaging>pom</packaging>
 
     <name>avillager (聰明的村名)</name>
