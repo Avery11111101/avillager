@@ -76,4 +76,12 @@ class VillagerMoverTest {
         // 有多餘的數量時才允許拿來墊腳
         assertTrue(VillagerMover.canUseAsScaffold(11, 10));
     }
+
+    @Test
+    void shouldResetReplanFailuresOnlyOnRealProgressOrScaffold() {
+        assertFalse(VillagerMover.shouldResetReplanFailures(false, false));
+        assertTrue(VillagerMover.shouldResetReplanFailures(true, false));
+        assertTrue(VillagerMover.shouldResetReplanFailures(false, true));
+        assertTrue(VillagerMover.shouldResetReplanFailures(true, true));
+    }
 }

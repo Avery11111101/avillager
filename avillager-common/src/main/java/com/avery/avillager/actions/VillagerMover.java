@@ -208,6 +208,21 @@ public final class VillagerMover {
     }
 
     /**
+     * 判斷是否應清除 Baritone 連續重規劃失敗計數：
+     * 只有「實際更靠近目標」或「成功墊出方塊」時才歸零，避免來回走動時不斷重置導致活鎖。
+     */
+    static boolean shouldResetReplanFailures(boolean distImproved, boolean scaffoldPlaced) {
+        return distImproved || scaffoldPlaced;
+    }
+
+    /**
+     * 清除目前的尋路快取與卡住追蹤狀態（例如任務釋放認領、切換目標時呼叫）。
+     */
+    public void resetNavigation() {
+        resetProgressTracking();
+    }
+
+    /**
      * 驅動村民朝目標座標移動（不傳送至施工目標）。
      * 若距離已在 {@code reach} 內，會回傳 true。
      */
@@ -303,12 +318,13 @@ public final class VillagerMover {
         }
 
         // 偵測是否原地卡住（Baritone 與回退移動皆納入追蹤，徹底避免活鎖）
+        // 注意：來回走動超過 MIN_PROGRESS_DIST_SQ 時僅重置 stuckTicks，不重置 baritoneReplanFailures，
+        // 避免隨從在牆角/坑邊反覆踱步時永遠無法升級脫困或釋放認領。
         if (lastPosition != null && lastPosition.getWorld().equals(current.getWorld())
                 && lastPosition.distanceSquared(current) < MIN_PROGRESS_DIST_SQ) {
             stuckTicks++;
         } else {
             stuckTicks = 0;
-            baritoneReplanFailures = 0;
             lastPosition = current.clone();
             if (!keepScaffoldsUntilCleanup) {
                 cleanupFarScaffolds(bot, owner, botManager, coreProtect, protection, 4.5);
@@ -316,10 +332,13 @@ public final class VillagerMover {
         }
 
         // 偵測是否在目標附近徘徊但實際沒有靠近（例如在高牆下繞圈或被水流推開）
-        if (distSq + 0.15 < bestDistSq) {
+        boolean distImproved = distSq + 0.15 < bestDistSq;
+        if (distImproved) {
             bestDistSq = distSq;
             noProgressTicks = 0;
-            baritoneReplanFailures = 0;
+            if (shouldResetReplanFailures(true, false)) {
+                baritoneReplanFailures = 0;
+            }
         } else {
             noProgressTicks++;
         }
@@ -338,11 +357,14 @@ public final class VillagerMover {
             boolean placed = tryPlaceScaffoldStep(bot, owner, villager, targetCenter, botManager, coreProtect, protection);
             stuckTicks = 0;
             noProgressTicks = 0;
-            baritoneReplanFailures = 0;
             scaffoldCooldown = SCAFFOLD_COOLDOWN_TICKS;
-            if (placed) {
+            if (shouldResetReplanFailures(false, placed)) {
+                baritoneReplanFailures = 0;
                 bestDistSq = villager.getLocation().distanceSquared(targetCenter);
                 lastPosition = villager.getLocation().clone();
+            } else {
+                // 墊方塊脫困失敗時不可歸零失敗計數，保留升級訊號避免無限來回重試
+                baritoneReplanFailures++;
             }
         }
 

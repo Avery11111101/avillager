@@ -45,6 +45,8 @@ public class FillAction implements BotTask {
     private static final double MIN_WORKER_SEPARATION = 4.5;
     private static final int SPREAD_SCAN_LIMIT = 256;
     private static final int IDLE_WARN_TICKS = 40;
+    private static final int MOVE_STUCK_RELEASE_TICKS = 100;
+    private static final int MAX_MOVE_DEFER_RETRIES = 4;
     private static final long IDLE_WARN_COOLDOWN_MS = 10_000L;
 
     private final PluginConfig config;
@@ -57,6 +59,8 @@ public class FillAction implements BotTask {
     private int cooldownTicks = 0;
     private int losBlockedTicks = 0;
     private int idleWaitTicks = 0;
+    private int moveAttemptsTicks = 0;
+    private int lastClaimedIndexForMove = -1;
     private int currentClaimedIndex = -1;
     private boolean warnedUnloadedChunk = false;
     private boolean warnedPermission = false;
@@ -146,6 +150,8 @@ public class FillAction implements BotTask {
         job.addWorker(bot.getBotId());
         job.setPaused(false);
         this.currentClaimedIndex = -1;
+        this.lastClaimedIndexForMove = -1;
+        this.moveAttemptsTicks = 0;
         this.cooldownTicks = 0;
         this.losBlockedTicks = 0;
         this.idleWaitTicks = 0;
@@ -264,11 +270,44 @@ public class FillAction implements BotTask {
             return;
         }
 
+        if (currentClaimedIndex != lastClaimedIndexForMove) {
+            moveAttemptsTicks = 0;
+            lastClaimedIndexForMove = currentClaimedIndex;
+        }
+
         double placeReach = config.getPlaceReach();
         boolean arrived = mover.moveToward(bot, owner, blockCenter, placeReach, 1.15, botManager, cp, prot);
         if (!arrived) {
+            moveAttemptsTicks++;
+            if (moveAttemptsTicks >= MOVE_STUCK_RELEASE_TICKS) {
+                moveAttemptsTicks = 0;
+                BotNavigator.stop(villager);
+                mover.resetNavigation();
+                if (currentClaimedIndex >= 0) {
+                    // 長時間無法抵達（例如來回踱步或卡在坑洞），主動釋放認領並延後重試，避免鎖死整層樓
+                    int stuckIndex = currentClaimedIndex;
+                    boolean deferred = job.deferBlock(stuckIndex, bot.getBotId(), 2500L, MAX_MOVE_DEFER_RETRIES);
+                    currentClaimedIndex = -1;
+                    lastClaimedIndexForMove = -1;
+                    if (job.tryConsumeIdleWarnCooldown(IDLE_WARN_COOLDOWN_MS)) {
+                        String posText = "(" + target.x() + ", " + target.y() + ", " + target.z() + ")";
+                        owner.sendMessage(Component.text(
+                                deferred
+                                        ? "方塊 " + posText + " 尋路逾時或來回卡住，已釋放認領並稍後重試。"
+                                        : "方塊 " + posText + " 多次無法抵達，已暫時略過避免鎖死樓層。",
+                                NamedTextColor.YELLOW
+                        ));
+                    }
+                    if (!deferred) {
+                        cooldownTicks = 1;
+                    }
+                } else {
+                    job.advanceIndex();
+                }
+            }
             return;
         }
+        moveAttemptsTicks = 0;
 
         // 先轉頭看向目標方塊，確保視角與真實玩家一致
         LineOfSightChecker.lookAt(villager, blockCenter);
@@ -294,6 +333,8 @@ public class FillAction implements BotTask {
                         int blockedIndex = currentClaimedIndex;
                         boolean deferred = job.deferBlock(blockedIndex, bot.getBotId(), 2500L, 4);
                         currentClaimedIndex = -1;
+                        lastClaimedIndexForMove = -1;
+                        moveAttemptsTicks = 0;
                         if (job.tryConsumeIdleWarnCooldown(IDLE_WARN_COOLDOWN_MS)) {
                             String posText = "(" + target.x() + ", " + target.y() + ", " + target.z() + ")";
                             owner.sendMessage(Component.text(
@@ -389,6 +430,8 @@ public class FillAction implements BotTask {
     }
 
     private void resolveCurrentBlock(BotInstance bot) {
+        moveAttemptsTicks = 0;
+        lastClaimedIndexForMove = -1;
         if (currentClaimedIndex >= 0) {
             job.markIndexResolved(currentClaimedIndex);
             currentClaimedIndex = -1;
@@ -398,6 +441,8 @@ public class FillAction implements BotTask {
     }
 
     private void skipCurrentBlock(BotInstance bot) {
+        moveAttemptsTicks = 0;
+        lastClaimedIndexForMove = -1;
         if (currentClaimedIndex >= 0) {
             job.markSkipped(currentClaimedIndex);
             currentClaimedIndex = -1;
@@ -738,6 +783,8 @@ public class FillAction implements BotTask {
             job.releaseClaim(currentClaimedIndex, bot.getBotId());
             currentClaimedIndex = -1;
         }
+        lastClaimedIndexForMove = -1;
+        moveAttemptsTicks = 0;
         job.removeWorker(bot.getBotId());
 
         LivingEntity villager = bot.getEntity();
