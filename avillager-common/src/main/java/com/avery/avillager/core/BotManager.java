@@ -576,6 +576,22 @@ public class BotManager {
     }
 
     /**
+     * 檢查指定座標目前是否為該擁有者任一建築隨從暫時挖開待還原的障礙方塊。
+     */
+    public boolean isActiveTempObstacle(UUID ownerUuid, UUID worldUuid, int x, int y, int z) {
+        if (ownerUuid == null || worldUuid == null) {
+            return false;
+        }
+        for (BotInstance bot : getBotsByOwner(ownerUuid)) {
+            if (bot.getCurrentTask() instanceof com.avery.avillager.actions.FillAction fillAction
+                    && fillAction.hasTempObstacle(worldUuid, x, y, z)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * 清除並還原該擁有者名下所有持久化的建築暫時墊腳方塊（若區塊未載入則保留待下次載入時清理）。
      */
     public void cleanupPersistedBuildScaffolds(Player owner, BuildJob keepJob) {

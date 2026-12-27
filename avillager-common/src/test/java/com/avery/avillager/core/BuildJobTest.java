@@ -293,4 +293,23 @@ class BuildJobTest {
         assertFalse(job.isLayerVerified(-60));
         assertEquals(-60, job.getLowestUnresolvedLayerY());
     }
+
+    @Test
+    void reopenForVerifySkipsAfterMaxRetries() {
+        BuildJob job = createSampleJob();
+        job.markIndexResolved(0);
+
+        // 前 3 次允許重開，第 4 次自動標記略過避免逐層驗收無限死鎖
+        assertTrue(job.reopenForVerify(0, 3));
+        assertFalse(job.isIndexResolved(0));
+        assertFalse(job.isSkipped(0));
+
+        assertTrue(job.reopenForVerify(0, 3));
+        assertTrue(job.reopenForVerify(0, 3));
+        assertFalse(job.isSkipped(0));
+
+        assertFalse(job.reopenForVerify(0, 3));
+        assertTrue(job.isSkipped(0));
+        assertTrue(job.isIndexResolved(0));
+    }
 }

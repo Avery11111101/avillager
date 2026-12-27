@@ -193,8 +193,16 @@ public class FillAction implements BotTask {
                 mover.cleanupAll(bot, owner, botManager, cp, prot);
                 botManager.cleanupPersistedBuildScaffolds(owner, job);
 
-                int reopened = verifyAndReopenMismatches(world);
-                if (reopened > 0) {
+                VerifyResult verify = verifyAndReopenMismatches(world, bot.getOwnerUuid());
+                if (verify.skipped() > 0) {
+                    owner.sendMessage(Component.text(
+                            "建築「" + job.getLabel() + "」最終驗收有 " + verify.skipped()
+                                    + " 格多次補建後仍受物理更新影響，已略過："
+                                    + String.join("、", verify.skippedSamples()),
+                            NamedTextColor.YELLOW
+                    ));
+                }
+                if (verify.reopened() > 0) {
                     idleWaitTicks = 0;
                     botManager.markDirty();
                     return;
@@ -398,13 +406,23 @@ public class FillAction implements BotTask {
         }
     }
 
+    private static final int MAX_VERIFY_REOPENS = 3;
+    private static final int MAX_VERIFY_SAMPLES = 3;
+
+    private record VerifyResult(int reopened, int skipped, List<String> reopenedSamples, List<String> skippedSamples) {
+    }
+
     /**
      * 最終完整性驗證：掃描所有已載入區塊中的藍圖座標，
      * 若發現仍缺少方塊或殘留錯誤方塊（如泥土洞），自動重新開啟並補建。
      */
-    private int verifyAndReopenMismatches(World world) {
+    private VerifyResult verifyAndReopenMismatches(World world, UUID ownerUuid) {
         List<HouseBlueprint.PlannedBlock> plan = job.getPlan();
         int reopened = 0;
+        int skipped = 0;
+        List<String> reopenedSamples = new ArrayList<>();
+        List<String> skippedSamples = new ArrayList<>();
+        UUID worldUuid = job.getWorldUuid();
         for (int i = 0; i < plan.size(); i++) {
             if (job.isSkipped(i)) {
                 continue;
@@ -413,24 +431,40 @@ public class FillAction implements BotTask {
             if (!world.isChunkLoaded(planned.x() >> 4, planned.z() >> 4)) {
                 continue;
             }
+            if (botManager.isActiveTempObstacle(ownerUuid, worldUuid, planned.x(), planned.y(), planned.z())) {
+                continue;
+            }
             Material actual = world.getBlockAt(planned.x(), planned.y(), planned.z()).getType();
             Material desired = planned.material();
             boolean matches = desired.isAir() ? actual.isAir() : actual == desired;
             if (!matches) {
-                job.unresolveIndex(i);
-                reopened++;
+                String desc = formatMismatch(planned, actual, desired);
+                if (job.reopenForVerify(i, MAX_VERIFY_REOPENS)) {
+                    reopened++;
+                    if (reopenedSamples.size() < MAX_VERIFY_SAMPLES) {
+                        reopenedSamples.add(desc);
+                    }
+                } else {
+                    skipped++;
+                    if (skippedSamples.size() < MAX_VERIFY_SAMPLES) {
+                        skippedSamples.add(desc);
+                    }
+                }
             }
         }
-        return reopened;
+        return new VerifyResult(reopened, skipped, reopenedSamples, skippedSamples);
     }
 
     /**
      * 逐層即時驗收：檢查指定 Y 層已載入區塊內所有非略過方塊是否與藍圖一致。
-     * 略過暫時墊腳方塊（鷹架），避免施工途中誤判與鷹架衝突。
+     * 略過暫時墊腳方塊（鷹架）與其他隨從暫時挖開的障礙方塊，避免施工途中誤判與互相重開死鎖。
      */
-    private int verifyAndReopenLayer(World world, UUID ownerUuid, int layerY) {
+    private VerifyResult verifyAndReopenLayer(World world, UUID ownerUuid, int layerY) {
         List<HouseBlueprint.PlannedBlock> plan = job.getPlan();
         int reopened = 0;
+        int skipped = 0;
+        List<String> reopenedSamples = new ArrayList<>();
+        List<String> skippedSamples = new ArrayList<>();
         UUID worldUuid = job.getWorldUuid();
         for (int i = 0; i < plan.size(); i++) {
             HouseBlueprint.PlannedBlock planned = plan.get(i);
@@ -443,15 +477,37 @@ public class FillAction implements BotTask {
             if (botManager.isPersistedBuildScaffold(ownerUuid, worldUuid, planned.x(), planned.y(), planned.z())) {
                 continue;
             }
+            if (botManager.isActiveTempObstacle(ownerUuid, worldUuid, planned.x(), planned.y(), planned.z())) {
+                continue;
+            }
             Material actual = world.getBlockAt(planned.x(), planned.y(), planned.z()).getType();
             Material desired = planned.material();
             boolean matches = desired.isAir() ? actual.isAir() : actual == desired;
             if (!matches) {
-                job.unresolveIndex(i);
-                reopened++;
+                String desc = formatMismatch(planned, actual, desired);
+                if (job.reopenForVerify(i, MAX_VERIFY_REOPENS)) {
+                    reopened++;
+                    if (reopenedSamples.size() < MAX_VERIFY_SAMPLES) {
+                        reopenedSamples.add(desc);
+                    }
+                } else {
+                    skipped++;
+                    if (skippedSamples.size() < MAX_VERIFY_SAMPLES) {
+                        skippedSamples.add(desc);
+                    }
+                }
             }
         }
-        return reopened;
+        return new VerifyResult(reopened, skipped, reopenedSamples, skippedSamples);
+    }
+
+    private static String formatMismatch(HouseBlueprint.PlannedBlock planned, Material actual, Material desired) {
+        return "(" + planned.x() + "," + planned.y() + "," + planned.z() + ") "
+                + actual.name() + "→" + desired.name();
+    }
+
+    public boolean hasTempObstacle(UUID worldUuid, int x, int y, int z) {
+        return tempObstacles.contains(worldUuid, x, y, z);
     }
 
     private HouseBlueprint.PlannedBlock findNextTarget(World world, Player owner, BotInstance bot) {
@@ -491,12 +547,24 @@ public class FillAction implements BotTask {
         }
         Integer unverifiedLayerY = job.getUnverifiedLayerBelow(currentLayerY);
         while (unverifiedLayerY != null) {
-            int reopened = verifyAndReopenLayer(world, bot.getOwnerUuid(), unverifiedLayerY);
-            if (reopened > 0) {
+            VerifyResult verify = verifyAndReopenLayer(world, bot.getOwnerUuid(), unverifiedLayerY);
+            if (verify.skipped() > 0) {
+                owner.sendMessage(Component.text(
+                        "建築「" + job.getLabel() + "」第 " + unverifiedLayerY + " 層有 " + verify.skipped()
+                                + " 格多次補建後仍不符（可能受方塊物理或相鄰方塊影響），已略過避免卡死："
+                                + String.join("、", verify.skippedSamples()),
+                        NamedTextColor.YELLOW
+                ));
+                botManager.markDirty();
+            }
+            if (verify.reopened() > 0) {
                 if (job.tryConsumeLayerWarnCooldown(IDLE_WARN_COOLDOWN_MS)) {
+                    String detail = verify.reopenedSamples().isEmpty()
+                            ? ""
+                            : "（" + String.join("、", verify.reopenedSamples()) + "）";
                     owner.sendMessage(Component.text(
                             "建築「" + job.getLabel() + "」第 " + unverifiedLayerY + " 層驗收發現 "
-                                    + reopened + " 格未完成或材質不符，已重新開啟並優先補齊。",
+                                    + verify.reopened() + " 格未完成或材質不符" + detail + "，已重新開啟並優先補齊。",
                             NamedTextColor.YELLOW
                     ));
                 }
