@@ -11,6 +11,7 @@ import com.avery.avillager.core.BotManager;
 import com.avery.avillager.core.BotTask;
 import com.avery.avillager.core.InventoryHelper;
 import com.avery.avillager.core.MineJob;
+import com.avery.avillager.core.PeerInventoryService;
 import com.avery.avillager.core.PluginConfig;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -30,6 +31,7 @@ import org.jetbrains.annotations.Nullable;
 import java.util.Collection;
 import java.util.List;
 import java.util.Random;
+import java.util.UUID;
 
 /**
  * 選區逐格挖掘任務（慢速擬真模式）：
@@ -58,6 +60,8 @@ public class MineAction implements BotTask {
     private int swingTimer = 0;
     private int losBlockedTicks = 0;
     private int currentToolSlot = -1;
+    private UUID currentToolLockOwnerId = null;
+    private BotInstance currentToolSourceBot = null;
     private ItemStack currentToolItem = null;
     private boolean warnedLowDurability = false;
     private boolean warnedUnloadedChunk = false;
@@ -99,7 +103,7 @@ public class MineAction implements BotTask {
         job.setPaused(false);
         this.currentClaimedIndex = -1;
         this.warnedPermission = false;
-        resetBlockState();
+        resetBlockState(bot);
     }
 
     @Override
@@ -192,7 +196,7 @@ public class MineAction implements BotTask {
                         job.deferBlock(currentClaimedIndex, bot.getBotId(), 2500L, MineJob.DEFAULT_MAX_DEFER_RETRIES);
                         currentClaimedIndex = -1;
                     }
-                    resetBlockState();
+                    resetBlockState(bot);
                 }
                 return;
             }
@@ -231,7 +235,7 @@ public class MineAction implements BotTask {
         if (remainingBreakTicks <= 0) {
             finishMiningBlock(bot, villager, owner, targetBlock, world, cp, prot);
             resolveCurrentBlock();
-            resetBlockState();
+            resetBlockState(bot);
         }
     }
 
@@ -380,16 +384,20 @@ public class MineAction implements BotTask {
             return;
         }
 
+        releaseCurrentToolLock(bot);
         if (bot.getMode() == BotMode.CREATIVE) {
             currentToolSlot = -1;
+            currentToolLockOwnerId = null;
+            currentToolSourceBot = null;
             currentToolItem = null;
             adapter.setMainHandItem(villager, null);
             remainingBreakTicks = 2;
             return;
         }
 
-        ToolSelector.SelectedTool selected = ToolSelector.selectBestTool(
-                botManager.getEffectiveInventory(bot),
+        PeerInventoryService.LockedToolRef selected = botManager.getPeerInventoryService().acquireBestTool(
+                botManager,
+                bot,
                 block,
                 adapter,
                 config.getToolMinDurabilityReserve()
@@ -404,6 +412,8 @@ public class MineAction implements BotTask {
         }
 
         currentToolSlot = selected.slot();
+        currentToolLockOwnerId = selected.lockOwnerId();
+        currentToolSourceBot = selected.sourceBot();
         currentToolItem = selected.item();
         adapter.setMainHandItem(villager, currentToolItem);
 
@@ -461,40 +471,34 @@ public class MineAction implements BotTask {
             }
         }
 
-        if (currentToolSlot >= 0 && currentToolItem != null) {
-            ItemStack[] liveInv = botManager.getEffectiveInventory(bot);
-            int targetSlot = (currentToolSlot < liveInv.length
-                    && liveInv[currentToolSlot] != null
-                    && liveInv[currentToolSlot].isSimilar(currentToolItem))
-                    ? currentToolSlot
-                    : -1;
-            if (targetSlot < 0) {
-                for (int i = 0; i < liveInv.length; i++) {
-                    if (liveInv[i] != null && liveInv[i].isSimilar(currentToolItem)) {
-                        targetSlot = i;
-                        break;
-                    }
-                }
-            }
-            if (targetSlot >= 0) {
-                boolean damaged = ToolSelector.applyDurabilityDamage(liveInv, targetSlot, random);
-                if (damaged) {
-                    botManager.commitEffectiveInventory(bot, liveInv);
-                    ItemStack updated = (targetSlot < liveInv.length) ? liveInv[targetSlot] : null;
-                    adapter.setMainHandItem(villager, updated);
-                    if (updated != null) {
-                        int remaining = ToolSelector.getRemainingDurability(updated);
-                        if (remaining >= 0 && remaining <= config.getToolMinDurabilityReserve() && !warnedLowDurability) {
-                            owner.sendMessage(Component.text("隨從工具（", NamedTextColor.GOLD)
-                                    .append(InventoryHelper.itemName(updated.getType()).color(NamedTextColor.WHITE))
-                                    .append(Component.text("）耐久剩餘 " + remaining + "，已觸發保護機制。", NamedTextColor.GOLD)));
-                            warnedLowDurability = true;
+        if (currentToolSlot >= 0 && currentToolItem != null && currentToolSourceBot != null && currentToolLockOwnerId != null) {
+            final boolean[] applied = {false};
+            boolean damaged = botManager.getPeerInventoryService().applyDurabilityDamage(
+                    botManager,
+                    currentToolLockOwnerId,
+                    currentToolSourceBot,
+                    bot,
+                    currentToolSlot,
+                    currentToolItem,
+                    random,
+                    updated -> {
+                        applied[0] = true;
+                        adapter.setMainHandItem(villager, updated);
+                        if (updated != null && !updated.getType().isAir()) {
+                            int remaining = ToolSelector.getRemainingDurability(updated);
+                            if (remaining >= 0 && remaining <= config.getToolMinDurabilityReserve() && !warnedLowDurability) {
+                                owner.sendMessage(Component.text("隨從工具（", NamedTextColor.GOLD)
+                                        .append(InventoryHelper.itemName(updated.getType()).color(NamedTextColor.WHITE))
+                                        .append(Component.text("）耐久剩餘 " + remaining + "，已觸發保護機制。", NamedTextColor.GOLD)));
+                                warnedLowDurability = true;
+                            }
                         }
                     }
-                }
-            } else {
+            );
+            if (!damaged && !applied[0]) {
                 adapter.setMainHandItem(villager, null);
             }
+            releaseCurrentToolLock(bot);
         }
 
         if (job.getMinedCount() % SAVE_EVERY_BLOCKS == 0) {
@@ -502,15 +506,25 @@ public class MineAction implements BotTask {
         }
     }
 
-    private void resetBlockState() {
-        remainingBreakTicks = -1;
-        swingTimer = 0;
+    private void releaseCurrentToolLock(BotInstance bot) {
+        if (bot != null && currentToolLockOwnerId != null && currentToolSlot >= 0) {
+            botManager.getPeerInventoryService().release(currentToolLockOwnerId, currentToolSlot, bot.getBotId());
+        }
+        currentToolLockOwnerId = null;
+        currentToolSourceBot = null;
         currentToolSlot = -1;
         currentToolItem = null;
     }
 
+    private void resetBlockState(BotInstance bot) {
+        remainingBreakTicks = -1;
+        swingTimer = 0;
+        releaseCurrentToolLock(bot);
+    }
+
     @Override
     public void stop(BotInstance bot) {
+        releaseCurrentToolLock(bot);
         if (currentClaimedIndex >= 0) {
             job.releaseClaim(currentClaimedIndex, bot.getBotId());
             currentClaimedIndex = -1;

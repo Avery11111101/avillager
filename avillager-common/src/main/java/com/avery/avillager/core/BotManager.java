@@ -60,6 +60,7 @@ public class BotManager {
     private final Map<UUID, Location> selectionPos2ByOwner = new HashMap<>();
     private final Map<UUID, MineJob> mineJobByOwner = new HashMap<>();
     private final Map<UUID, List<com.avery.avillager.actions.VillagerMover.ScaffoldBlock>> buildScaffoldsByOwner = new HashMap<>();
+    private final PeerInventoryService peerInventoryService = new PeerInventoryService();
 
     public record DispatchResult(int newlySummoned, int joinedExisting, int totalWorkers, boolean hitLimit) {
     }
@@ -84,6 +85,7 @@ public class BotManager {
     public CoreProtectBridge getCoreProtect() { return coreProtect; }
     public RegionProtectionBridge getProtection() { return protection; }
     public JavaPlugin getPlugin() { return plugin; }
+    public PeerInventoryService getPeerInventoryService() { return peerInventoryService; }
 
     public void reloadProtectionSettings() {
         this.protection.setCheckBukkitEvents(config.isCheckBukkitProtectionEvents());
@@ -232,6 +234,11 @@ public class BotManager {
         InventoryMode previous = getEffectiveInventoryMode(ownerUuid);
         inventoryModeByOwner.put(ownerUuid, mode);
         if (previous != mode) {
+            peerInventoryService.releaseAllForOwner(ownerUuid);
+            for (BotInstance b : getBotsByOwner(ownerUuid)) {
+                peerInventoryService.releaseAllByBorrower(b.getBotId());
+                peerInventoryService.releaseAllForOwner(b.getBotId());
+            }
             invalidateAndCloseInventoryViews(
                     ownerUuid,
                     null,
@@ -929,12 +936,15 @@ public class BotManager {
     }
 
     public boolean consumeMaterialFromBot(BotInstance bot, Material material) {
-        ItemStack[] inv = getEffectiveInventory(bot);
-        boolean ok = InventoryHelper.consumeOne(inv, material);
-        if (ok) {
-            commitEffectiveInventory(bot, inv);
-        }
-        return ok;
+        return peerInventoryService.consumeMaterial(this, bot, material);
+    }
+
+    public ItemStack[] getCombinedInventorySnapshot(UUID ownerUuid, BotInstance preferredBot) {
+        return peerInventoryService.getCombinedInventorySnapshot(this, ownerUuid, preferredBot);
+    }
+
+    public boolean hasAnyMaterialInPeers(BotInstance bot, Collection<Material> materials) {
+        return peerInventoryService.hasAnyMaterial(this, bot, materials);
     }
 
     public boolean hasSpaceInBot(BotInstance bot, ItemStack sample) {
@@ -1727,6 +1737,8 @@ public class BotManager {
     }
 
     private void unregisterBot(BotInstance bot) {
+        peerInventoryService.releaseAllByBorrower(bot.getBotId());
+        peerInventoryService.releaseAllForOwner(bot.getBotId());
         botsById.remove(bot.getBotId());
         UUID selected = selectedBotByOwner.get(bot.getOwnerUuid());
         if (bot.getBotId().equals(selected)) {

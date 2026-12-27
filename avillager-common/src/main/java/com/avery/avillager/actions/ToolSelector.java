@@ -10,6 +10,7 @@ import org.bukkit.inventory.meta.ItemMeta;
 
 import java.util.Locale;
 import java.util.Random;
+import java.util.function.IntPredicate;
 
 /**
  * 最佳挖掘工具選擇器：
@@ -49,6 +50,16 @@ public final class ToolSelector {
             VersionAdapter adapter,
             int minDurabilityReserve
     ) {
+        return selectBestTool(inventory, block, adapter, minDurabilityReserve, null);
+    }
+
+    public static SelectedTool selectBestTool(
+            ItemStack[] inventory,
+            Block block,
+            VersionAdapter adapter,
+            int minDurabilityReserve,
+            IntPredicate isSlotLocked
+    ) {
         if (inventory == null || block == null) {
             return new SelectedTool(-1, null, 1.0f, false);
         }
@@ -62,6 +73,9 @@ public final class ToolSelector {
         boolean skippedLowDurability = false;
 
         for (int i = 0; i < inventory.length; i++) {
+            if (isSlotLocked != null && isSlotLocked.test(i)) {
+                continue;
+            }
             ItemStack candidate = inventory[i];
             if (candidate == null || candidate.getType().isAir()) {
                 continue;

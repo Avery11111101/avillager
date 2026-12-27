@@ -5,6 +5,7 @@ import com.avery.avillager.core.BotInstance;
 import com.avery.avillager.core.BotManager;
 import com.avery.avillager.core.BotTask;
 import com.avery.avillager.core.InventoryHelper;
+import com.avery.avillager.core.PeerInventoryService;
 import com.avery.avillager.core.PluginConfig;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -36,6 +37,8 @@ public class FollowAction implements BotTask {
     private final Random random = new Random();
     private int attackCooldown = 0;
     private boolean weaponEquipped = false;
+    private UUID lockedWeaponOwnerId = null;
+    private int lockedWeaponSlot = -1;
     private boolean warnedLowDurability = false;
 
     public FollowAction(PluginConfig config, BotManager botManager) {
@@ -64,7 +67,7 @@ public class FollowAction implements BotTask {
 
         if (!villager.getWorld().equals(owner.getWorld())) {
             villager.teleport(owner.getLocation());
-            clearWeaponHand(villager);
+            clearWeaponHand(bot, villager);
             return;
         }
 
@@ -78,7 +81,7 @@ public class FollowAction implements BotTask {
         }
 
         // 無敵對目標時收起武器並執行正常跟隨
-        clearWeaponHand(villager);
+        clearWeaponHand(bot, villager);
 
         double distSq = villager.getLocation().distanceSquared(owner.getLocation());
         double tpDist = config.getFollowTeleportDistance();
@@ -136,20 +139,28 @@ public class FollowAction implements BotTask {
 
     private void engageTarget(BotInstance bot, LivingEntity villager, Player owner, LivingEntity target) {
         boolean isCreative = bot.getMode() == BotMode.CREATIVE;
-        ItemStack[] liveInv = botManager.getEffectiveInventory(bot);
-        WeaponSelector.SelectedWeapon selected = WeaponSelector.selectBestWeapon(
-                liveInv,
+        PeerInventoryService.LockedWeaponRef selected = botManager.getPeerInventoryService().acquireBestWeapon(
+                botManager,
+                bot,
                 target,
                 config.getToolMinDurabilityReserve(),
                 isCreative
         );
 
         if (selected.hasWeapon()) {
+            // 若切換到不同格位武器，先釋放舊鎖
+            if (lockedWeaponOwnerId != null && (
+                    !lockedWeaponOwnerId.equals(selected.lockOwnerId()) || lockedWeaponSlot != selected.slot()
+            )) {
+                botManager.getPeerInventoryService().release(lockedWeaponOwnerId, lockedWeaponSlot, bot.getBotId());
+            }
+            lockedWeaponOwnerId = selected.lockOwnerId();
+            lockedWeaponSlot = selected.slot();
             warnedLowDurability = false;
             botManager.getAdapter().setMainHandItem(villager, selected.item());
             weaponEquipped = true;
         } else {
-            clearWeaponHand(villager);
+            clearWeaponHand(bot, villager);
             if (selected.skippedLowDurability() && !warnedLowDurability) {
                 owner.sendMessage(Component.text(
                         "隨從背包內的武器耐久已降至保護門檻（" + config.getToolMinDurabilityReserve() + "），將暫以空手護衛，請記得補充或修復武器。",
@@ -175,7 +186,7 @@ public class FollowAction implements BotTask {
                 if (selected.hasWeapon()) {
                     applyWeaponEffects(villager, target, selected);
                     if (!isCreative) {
-                        consumeWeaponDurability(bot, villager, owner, liveInv, selected.slot());
+                        consumeWeaponDurability(bot, villager, owner, selected);
                     }
                 }
 
@@ -184,7 +195,7 @@ public class FollowAction implements BotTask {
         }
     }
 
-    private void applyWeaponEffects(LivingEntity villager, LivingEntity target, WeaponSelector.SelectedWeapon selected) {
+    private void applyWeaponEffects(LivingEntity villager, LivingEntity target, PeerInventoryService.LockedWeaponRef selected) {
         if (selected.fireAspectLevel() > 0) {
             int fireTicks = selected.fireAspectLevel() * 80;
             if (target.getFireTicks() < fireTicks) {
@@ -205,30 +216,39 @@ public class FollowAction implements BotTask {
             BotInstance bot,
             LivingEntity villager,
             Player owner,
-            ItemStack[] liveInv,
-            int slot
+            PeerInventoryService.LockedWeaponRef selected
     ) {
-        boolean damaged = ToolSelector.applyDurabilityDamage(liveInv, slot, random);
-        if (!damaged) {
-            return;
-        }
-        botManager.commitEffectiveInventory(bot, liveInv);
-        ItemStack updated = (slot >= 0 && slot < liveInv.length) ? liveInv[slot] : null;
-        if (updated != null && !updated.getType().isAir()) {
-            botManager.getAdapter().setMainHandItem(villager, updated);
-            int remaining = ToolSelector.getRemainingDurability(updated);
-            if (remaining >= 0 && remaining <= config.getToolMinDurabilityReserve() && !warnedLowDurability) {
-                owner.sendMessage(Component.text("隨從武器（", NamedTextColor.GOLD)
-                        .append(InventoryHelper.itemName(updated.getType()).color(NamedTextColor.WHITE))
-                        .append(Component.text("）耐久剩餘 " + remaining + "，已觸發保護機制。", NamedTextColor.GOLD)));
-                warnedLowDurability = true;
-            }
-        } else {
-            clearWeaponHand(villager);
-        }
+        botManager.getPeerInventoryService().applyDurabilityDamage(
+                botManager,
+                selected.lockOwnerId(),
+                selected.sourceBot(),
+                bot,
+                selected.slot(),
+                selected.item(),
+                random,
+                updated -> {
+                    if (updated != null && !updated.getType().isAir()) {
+                        botManager.getAdapter().setMainHandItem(villager, updated);
+                        int remaining = ToolSelector.getRemainingDurability(updated);
+                        if (remaining >= 0 && remaining <= config.getToolMinDurabilityReserve() && !warnedLowDurability) {
+                            owner.sendMessage(Component.text("隨從武器（", NamedTextColor.GOLD)
+                                    .append(InventoryHelper.itemName(updated.getType()).color(NamedTextColor.WHITE))
+                                    .append(Component.text("）耐久剩餘 " + remaining + "，已觸發保護機制。", NamedTextColor.GOLD)));
+                            warnedLowDurability = true;
+                        }
+                    } else {
+                        clearWeaponHand(bot, villager);
+                    }
+                }
+        );
     }
 
-    private void clearWeaponHand(LivingEntity villager) {
+    private void clearWeaponHand(BotInstance bot, LivingEntity villager) {
+        if (bot != null && lockedWeaponOwnerId != null && lockedWeaponSlot >= 0) {
+            botManager.getPeerInventoryService().release(lockedWeaponOwnerId, lockedWeaponSlot, bot.getBotId());
+        }
+        lockedWeaponOwnerId = null;
+        lockedWeaponSlot = -1;
         if (weaponEquipped) {
             botManager.getAdapter().setMainHandItem(villager, null);
             weaponEquipped = false;
@@ -238,9 +258,9 @@ public class FollowAction implements BotTask {
     @Override
     public void stop(BotInstance bot) {
         LivingEntity villager = bot.getEntity();
+        clearWeaponHand(bot, villager);
         if (villager != null) {
             BotNavigator.stop(villager);
-            clearWeaponHand(villager);
         }
         bot.clearThreat();
     }

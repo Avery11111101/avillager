@@ -680,16 +680,7 @@ public final class VillagerMover {
         if (botManager == null || bot == null) {
             return false;
         }
-        ItemStack[] inv = botManager.getEffectiveInventory(bot);
-        if (inv == null) {
-            return false;
-        }
-        for (ItemStack item : inv) {
-            if (item != null && item.getAmount() > 0 && PREFERRED_SCAFFOLDS.contains(item.getType())) {
-                return true;
-            }
-        }
-        return false;
+        return botManager.hasAnyMaterialInPeers(bot, PREFERRED_SCAFFOLDS);
     }
 
     private static double square(double v) {

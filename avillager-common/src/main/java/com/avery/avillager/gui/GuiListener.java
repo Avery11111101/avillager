@@ -217,9 +217,7 @@ public class GuiListener implements Listener {
                     return;
                 }
                 World world = Bukkit.getWorld(job.getWorldUuid());
-                org.bukkit.inventory.ItemStack[] inv = (bot != null)
-                        ? botManager.getEffectiveInventory(bot)
-                        : botManager.getSharedInventory(ownerUuid);
+                org.bukkit.inventory.ItemStack[] inv = botManager.getCombinedInventorySnapshot(ownerUuid, bot);
                 Map<Material, Integer> missing = job.calculateMissingMaterials(world, inv);
                 if (missing.isEmpty()) {
                     player.sendMessage(Component.text("隨從背包內建材充足，可繼續施工！", NamedTextColor.GREEN));

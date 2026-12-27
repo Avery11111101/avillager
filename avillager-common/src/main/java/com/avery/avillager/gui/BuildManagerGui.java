@@ -102,8 +102,8 @@ public class BuildManagerGui implements InventoryHolder {
             ));
         } else {
             World world = Bukkit.getWorld(job.getWorldUuid());
-            ItemStack[] inv = (botManager != null && bot != null)
-                    ? botManager.getEffectiveInventory(bot)
+            ItemStack[] inv = (botManager != null)
+                    ? botManager.getCombinedInventorySnapshot(ownerUuid, bot)
                     : (bot != null ? bot.getInventoryContents() : new ItemStack[0]);
             Map<Material, Integer> missing = job.calculateMissingMaterials(world, inv);
             inventory.setItem(SLOT_STATUS, buildButton(

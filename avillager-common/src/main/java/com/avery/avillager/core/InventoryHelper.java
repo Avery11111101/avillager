@@ -8,6 +8,7 @@ import org.bukkit.inventory.ItemStack;
 
 import java.util.Iterator;
 import java.util.Map;
+import java.util.function.IntPredicate;
 
 /**
  * 隨從虛擬背包與多語言物品名稱輔助工具。
@@ -68,10 +69,22 @@ public final class InventoryHelper {
      * @return 若成功消耗 1 個則回傳 true；背包完全沒有該材質則回傳 false
      */
     public static boolean consumeOne(ItemStack[] inventory, Material material) {
+        return consumeOne(inventory, material, null);
+    }
+
+    /**
+     * 從隨從背包的所有格位中自動搜尋並消耗 1 個指定材質，略過正被其他隨從鎖定的格位。
+     *
+     * @return 若成功消耗 1 個則回傳 true；背包完全沒有可用的該材質則回傳 false
+     */
+    public static boolean consumeOne(ItemStack[] inventory, Material material, IntPredicate isSlotLocked) {
         if (inventory == null || material == null || material.isAir()) {
             return false;
         }
         for (int i = 0; i < inventory.length; i++) {
+            if (isSlotLocked != null && isSlotLocked.test(i)) {
+                continue;
+            }
             ItemStack item = inventory[i];
             if (item == null || item.getType() != material || item.getAmount() <= 0) {
                 continue;

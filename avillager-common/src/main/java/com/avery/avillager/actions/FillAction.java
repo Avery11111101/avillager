@@ -304,7 +304,10 @@ public class FillAction implements BotTask {
 
         if (bot.getMode() == BotMode.SURVIVAL) {
             if (!botManager.consumeMaterialFromBot(bot, material)) {
-                Map<Material, Integer> missing = job.calculateMissingMaterials(world, botManager.getEffectiveInventory(bot));
+                Map<Material, Integer> missing = job.calculateMissingMaterials(
+                        world,
+                        botManager.getCombinedInventorySnapshot(bot.getOwnerUuid(), bot)
+                );
                 adapter.setMainHandItem(villager, null);
                 // 同步暫停所有執行同一建築專案的協作隨從，避免只有單一隻停止或重複跳缺料通知
                 botManager.pauseAllWorkersForBuild(bot.getOwnerUuid(), job);

@@ -9,6 +9,7 @@ import org.bukkit.inventory.ItemStack;
 import java.util.EnumSet;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.IntPredicate;
 
 /**
  * 護衛戰鬥武器選擇器：
@@ -73,6 +74,16 @@ public final class WeaponSelector {
             int minDurabilityReserve,
             boolean ignoreDurabilityReserve
     ) {
+        return selectBestWeapon(inventory, target, minDurabilityReserve, ignoreDurabilityReserve, null);
+    }
+
+    public static SelectedWeapon selectBestWeapon(
+            ItemStack[] inventory,
+            LivingEntity target,
+            int minDurabilityReserve,
+            boolean ignoreDurabilityReserve,
+            IntPredicate isSlotLocked
+    ) {
         if (inventory == null) {
             return new SelectedWeapon(-1, null, 0.0, 0, 0, false);
         }
@@ -89,6 +100,9 @@ public final class WeaponSelector {
         boolean skippedLowDurability = false;
 
         for (int i = 0; i < inventory.length; i++) {
+            if (isSlotLocked != null && isSlotLocked.test(i)) {
+                continue;
+            }
             ItemStack candidate = inventory[i];
             if (candidate == null || candidate.getType().isAir()) {
                 continue;
