@@ -1011,6 +1011,14 @@ public class BotManager {
         if (existingJob != null) {
             bot.setBuildJob(existingJob);
         }
+        Location selPos1 = selectionPos1ByOwner.get(owner.getUniqueId());
+        Location selPos2 = selectionPos2ByOwner.get(owner.getUniqueId());
+        if (selPos1 != null) {
+            bot.setPos1(selPos1.clone());
+        }
+        if (selPos2 != null) {
+            bot.setPos2(selPos2.clone());
+        }
         registerBot(bot);
         selectedBotByOwner.put(owner.getUniqueId(), botId);
         saveAll();

@@ -317,18 +317,8 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                     botManager.resumeTaskOrBuild(player, bot);
                 }
             }
-            case "pos1" -> {
-                BotInstance bot = requireBot(player, explicitTarget, label);
-                if (bot != null) {
-                    handleSetPosition(player, bot, true, Arrays.copyOfRange(args, 1, args.length));
-                }
-            }
-            case "pos2" -> {
-                BotInstance bot = requireBot(player, explicitTarget, label);
-                if (bot != null) {
-                    handleSetPosition(player, bot, false, Arrays.copyOfRange(args, 1, args.length));
-                }
-            }
+            case "pos1" -> handleSetPosition(player, explicitTarget, true, Arrays.copyOfRange(args, 1, args.length));
+            case "pos2" -> handleSetPosition(player, explicitTarget, false, Arrays.copyOfRange(args, 1, args.length));
             case "mine" -> {
                 BotInstance bot = requireBot(player, explicitTarget, label);
                 if (bot == null) {
@@ -628,7 +618,7 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
         return false;
     }
 
-    private void handleSetPosition(Player player, BotInstance bot, boolean isPos1, String[] posArgs) {
+    private void handleSetPosition(Player player, @Nullable BotInstance targetBot, boolean isPos1, String[] posArgs) {
         Location foot = player.getLocation().getBlock().getLocation();
         PositionArgsParser.ParseResult parsed = PositionArgsParser.parse(
                 posArgs, foot.getBlockX(), foot.getBlockY(), foot.getBlockZ()
@@ -666,10 +656,11 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
             }
         }
 
+        java.util.UUID ownerUuid = (targetBot != null) ? targetBot.getOwnerUuid() : player.getUniqueId();
         if (isPos1) {
-            botManager.setSelectionPos1(player.getUniqueId(), target);
+            botManager.setSelectionPos1(ownerUuid, target);
         } else {
-            botManager.setSelectionPos2(player.getUniqueId(), target);
+            botManager.setSelectionPos2(ownerUuid, target);
         }
         String posName = isPos1 ? "pos1" : "pos2";
         player.sendMessage(Component.text(
