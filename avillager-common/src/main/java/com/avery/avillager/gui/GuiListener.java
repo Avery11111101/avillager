@@ -204,12 +204,7 @@ public class GuiListener implements Listener {
                 if (job == null) {
                     player.sendMessage(Component.text("目前沒有進行中的建築任務。", NamedTextColor.YELLOW));
                 } else {
-                    job.setPaused(true);
-                    for (BotInstance b : botManager.getBotsByOwner(ownerUuid)) {
-                        if (b.getCurrentTask() instanceof FillAction) {
-                            b.setPaused(true);
-                        }
-                    }
+                    botManager.pauseAllWorkersForBuild(ownerUuid, job);
                     botManager.saveAll();
                     player.sendMessage(Component.text("已暫停建築並保留進度：" + job.formatProgress(), NamedTextColor.YELLOW));
                 }
@@ -562,14 +557,15 @@ public class GuiListener implements Listener {
     private void resumeBuildOrTask(Player player, BotInstance bot) {
         BuildJob job = botManager.getBuildJob(bot.getOwnerUuid());
         if (job != null && !job.isCompleted()) {
-            if (bot.getCurrentTask() instanceof FillAction fill && fill.getJob() == job) {
-                job.setPaused(false);
-                bot.setPaused(false);
-            } else {
+            boolean alreadyOnJob = (bot.getCurrentTask() instanceof FillAction fill
+                    && fill.getJob().getJobId().equals(job.getJobId()));
+            if (!alreadyOnJob) {
                 bot.setTask(new FillAction(botManager.getConfig(), botManager.getAdapter(), botManager, job));
             }
+            int workerCount = botManager.resumeAllWorkersForBuild(bot.getOwnerUuid(), job);
             player.sendMessage(Component.text(
-                    "已繼續建築「" + job.getLabel() + "」（進度：" + job.formatProgress() + "）。",
+                    "已繼續建築「" + job.getLabel() + "」（進度：" + job.formatProgress()
+                            + "，共 " + workerCount + " 隻協作隨從）。",
                     NamedTextColor.GREEN
             ));
             return;

@@ -772,6 +772,61 @@ public class BotManager {
         return new DispatchResult(newlySummoned, joinedExisting, job.getActiveWorkerCount(), hitLimit);
     }
 
+    public int pauseAllWorkersForBuild(UUID ownerUuid, BuildJob job) {
+        if (ownerUuid == null || job == null) {
+            return 0;
+        }
+        int pausedCount = 0;
+        for (BotInstance b : getBotsByOwner(ownerUuid)) {
+            if (b.getCurrentTask() instanceof com.avery.avillager.actions.FillAction fill
+                    && fill.getJob().getJobId().equals(job.getJobId())) {
+                if (!b.isPaused()) {
+                    b.setPaused(true);
+                    pausedCount++;
+                }
+            }
+        }
+        if (!job.isCompleted()) {
+            job.setPaused(true);
+        }
+        return pausedCount;
+    }
+
+    public int resumeAllWorkersForBuild(UUID ownerUuid, BuildJob job) {
+        if (ownerUuid == null || job == null || job.isCompleted()) {
+            return 0;
+        }
+        job.setPaused(false);
+        int resumedCount = 0;
+        for (BotInstance b : getBotsByOwner(ownerUuid)) {
+            if (b.getCurrentTask() instanceof com.avery.avillager.actions.FillAction fill
+                    && fill.getJob().getJobId().equals(job.getJobId())) {
+                if (b.isPaused()) {
+                    b.setPaused(false);
+                }
+                resumedCount++;
+            }
+        }
+        return resumedCount;
+    }
+
+    public boolean hasPausedWorkersForBuild(UUID ownerUuid, BuildJob job) {
+        if (ownerUuid == null || job == null) {
+            return false;
+        }
+        if (job.isPaused()) {
+            return true;
+        }
+        for (BotInstance b : getBotsByOwner(ownerUuid)) {
+            if (b.getCurrentTask() instanceof com.avery.avillager.actions.FillAction fill
+                    && fill.getJob().getJobId().equals(job.getJobId())
+                    && b.isPaused()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public int stopAllWorkersForBuild(UUID ownerUuid, BuildJob job) {
         if (ownerUuid == null || job == null) return 0;
         int stopped = 0;
@@ -1053,15 +1108,31 @@ public class BotManager {
         }
         BotTask current = bot.getCurrentTask();
         if (current != null) {
+            if (current instanceof com.avery.avillager.actions.FillAction fill) {
+                BuildJob job = fill.getJob();
+                if (!hasPausedWorkersForBuild(bot.getOwnerUuid(), job)) {
+                    if (actor != null) {
+                        actor.sendMessage(Component.text("目前任務已在進行中：" + bot.getStatusText(), NamedTextColor.YELLOW));
+                    }
+                    return;
+                }
+                int workerCount = resumeAllWorkersForBuild(bot.getOwnerUuid(), job);
+                if (actor != null) {
+                    actor.sendMessage(Component.text(
+                            "已繼續建築「" + job.getLabel() + "」（進度：" + job.formatProgress()
+                                    + "，共 " + workerCount + " 隻協作隨從）。",
+                            NamedTextColor.GREEN
+                    ));
+                }
+                return;
+            }
             if (!bot.isPaused()) {
                 if (actor != null) {
                     actor.sendMessage(Component.text("目前任務已在進行中：" + bot.getStatusText(), NamedTextColor.YELLOW));
                 }
                 return;
             }
-            if (current instanceof com.avery.avillager.actions.FillAction fill) {
-                fill.getJob().setPaused(false);
-            } else if (current instanceof com.avery.avillager.actions.MineAction mine) {
+            if (current instanceof com.avery.avillager.actions.MineAction mine) {
                 mine.getJob().setPaused(false);
             }
             bot.setPaused(false);
@@ -1073,9 +1144,11 @@ public class BotManager {
         BuildJob job = getBuildJob(bot.getOwnerUuid());
         if (job != null && !job.isCompleted()) {
             bot.setTask(new com.avery.avillager.actions.FillAction(config, adapter, this, job));
+            int workerCount = resumeAllWorkersForBuild(bot.getOwnerUuid(), job);
             if (actor != null) {
                 actor.sendMessage(Component.text(
-                        "已繼續建築「" + job.getLabel() + "」（進度：" + job.formatProgress() + "）。",
+                        "已繼續建築「" + job.getLabel() + "」（進度：" + job.formatProgress()
+                                + "，共 " + workerCount + " 隻協作隨從）。",
                         NamedTextColor.GREEN
                 ));
             }

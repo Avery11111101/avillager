@@ -155,7 +155,12 @@ public class FillAction implements BotTask {
         LivingEntity villager = bot.getEntity();
         Player owner = Bukkit.getPlayer(bot.getOwnerUuid());
         if (villager == null || owner == null || !owner.isOnline()) {
-            job.setPaused(true);
+            botManager.pauseAllWorkersForBuild(bot.getOwnerUuid(), job);
+            bot.setPaused(true);
+            return;
+        }
+
+        if (job.isPaused()) {
             bot.setPaused(true);
             return;
         }
@@ -301,7 +306,8 @@ public class FillAction implements BotTask {
             if (!botManager.consumeMaterialFromBot(bot, material)) {
                 Map<Material, Integer> missing = job.calculateMissingMaterials(world, botManager.getEffectiveInventory(bot));
                 adapter.setMainHandItem(villager, null);
-                job.setPaused(true);
+                // 同步暫停所有執行同一建築專案的協作隨從，避免只有單一隻停止或重複跳缺料通知
+                botManager.pauseAllWorkersForBuild(bot.getOwnerUuid(), job);
                 bot.setPaused(true);
 
                 Component msg = Component.text("隨從背包缺少：", NamedTextColor.YELLOW)
