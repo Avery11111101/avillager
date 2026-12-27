@@ -193,4 +193,19 @@ public final class TempObstacleManager {
     public int getRemovedCount() {
         return removedStack.size();
     }
+
+    /**
+     * 檢查指定座標目前是否位於本管理器暫時挖開待還原清單中。
+     */
+    public boolean contains(UUID worldUuid, int x, int y, int z) {
+        if (worldUuid == null || removedStack.isEmpty()) {
+            return false;
+        }
+        for (RemovedBlock rb : removedStack) {
+            if (rb.x() == x && rb.y() == y && rb.z() == z && worldUuid.equals(rb.worldUuid())) {
+                return true;
+            }
+        }
+        return false;
+    }
 }

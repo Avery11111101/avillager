@@ -33,6 +33,7 @@ public class BuildJob {
     private final BitSet skippedIndices = new BitSet();
     private final Map<Integer, Long> deferredUntilMillis = new HashMap<>();
     private final Map<Integer, Integer> retryCountByIndex = new HashMap<>();
+    private final Map<Integer, Integer> verifyReopenCountByIndex = new HashMap<>();
     private final Map<Integer, UUID> claimedByBot = new HashMap<>();
     private final Set<UUID> activeWorkers = new HashSet<>();
     private final Set<Integer> verifiedLayers = new HashSet<>();
@@ -151,6 +152,7 @@ public class BuildJob {
         this.claimedByBot.clear();
         this.activeWorkers.clear();
         this.deferredUntilMillis.clear();
+        this.verifyReopenCountByIndex.clear();
         this.verifiedLayers.clear();
         this.lastIdleWarnMillis = 0L;
         this.lastLayerWarnMillis = 0L;
@@ -345,6 +347,24 @@ public class BuildJob {
         }
         this.completed = false;
         this.completionNotified = false;
+    }
+
+    /**
+     * 逐層／最終驗收專用重開：限制同一格被重複重開的上限，
+     * 避免因方塊物理更新（如草地變泥土、門/床/裝飾方塊脫落）導致整層永久死鎖。
+     * 若重開次數超過 {@code maxReopens}，改為標記略過並回傳 {@code false}。
+     */
+    public boolean reopenForVerify(int blockIndex, int maxReopens) {
+        if (blockIndex < 0 || blockIndex >= plan.size()) {
+            return false;
+        }
+        int attempts = verifyReopenCountByIndex.merge(blockIndex, 1, Integer::sum);
+        if (attempts > Math.max(0, maxReopens)) {
+            markSkipped(blockIndex);
+            return false;
+        }
+        unresolveIndex(blockIndex);
+        return true;
     }
 
     /**
@@ -568,6 +588,7 @@ public class BuildJob {
             plan.set(i, new HouseBlueprint.PlannedBlock(b.x() + dx, b.y() + dy, b.z() + dz, b.material()));
         }
         verifiedLayers.clear();
+        verifyReopenCountByIndex.clear();
         setFixedOrigin(newOriginX, newOriginY, newOriginZ);
         return true;
     }
