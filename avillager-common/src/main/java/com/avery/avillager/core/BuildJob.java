@@ -474,7 +474,8 @@ public class BuildJob {
                     continue;
                 }
             }
-            remainingNeeded.merge(mat, 1, Integer::sum);
+            Material invMat = InventoryHelper.toInventoryMaterial(mat);
+            remainingNeeded.merge(invMat, 1, Integer::sum);
         }
 
         Map<Material, Integer> missing = new LinkedHashMap<>();
