@@ -46,6 +46,10 @@ public class BuildJob {
     private boolean paused;
     private boolean completed;
     private boolean completionNotified;
+    private long lastIdleWarnMillis;
+
+    public record PendingSummary(int unresolved, int deferred, int claimedByOther) {
+    }
 
     public BuildJob(UUID worldUuid, List<HouseBlueprint.PlannedBlock> plan, String label) {
         this(UUID.randomUUID(), worldUuid, plan, label, System.currentTimeMillis());
@@ -145,6 +149,7 @@ public class BuildJob {
         this.claimedByBot.clear();
         this.activeWorkers.clear();
         this.deferredUntilMillis.clear();
+        this.lastIdleWarnMillis = 0L;
     }
 
     public void markSkipped(int blockIndex) {
@@ -195,6 +200,61 @@ public class BuildJob {
 
     public boolean hasDeferredBlocks() {
         return !deferredUntilMillis.isEmpty();
+    }
+
+    /**
+     * 清除所有暫緩重試的冷卻（例如玩家暫停後重新繼續施工時，立即重新嘗試）。
+     */
+    public void clearDeferred() {
+        deferredUntilMillis.clear();
+    }
+
+    /**
+     * 清理不在目前活躍隨從名單內的幽靈認領，避免某隻隨從異常中斷後永久鎖住方塊。
+     */
+    public int pruneStaleClaims() {
+        int before = claimedByBot.size();
+        claimedByBot.entrySet().removeIf(entry -> {
+            int idx = entry.getKey();
+            UUID holder = entry.getValue();
+            return holder == null
+                    || !activeWorkers.contains(holder)
+                    || isIndexResolved(idx);
+        });
+        return before - claimedByBot.size();
+    }
+
+    /**
+     * 統計游標之後尚未完成的方塊狀態（用於診斷是否全部陷入暫緩或被他人認領）。
+     */
+    public PendingSummary getPendingSummary(UUID botId) {
+        int unresolved = 0;
+        int deferred = 0;
+        int claimedByOther = 0;
+        for (int i = index; i < plan.size(); i++) {
+            if (resolvedIndices.get(i)) {
+                continue;
+            }
+            unresolved++;
+            if (isDeferredNow(i)) {
+                deferred++;
+            } else if (isClaimedByOther(i, botId)) {
+                claimedByOther++;
+            }
+        }
+        return new PendingSummary(unresolved, deferred, claimedByOther);
+    }
+
+    /**
+     * 節流控制：確保多隨從協作等待或視線受阻時，同一個建築專案在冷卻時間內只發送一次提示。
+     */
+    public boolean tryConsumeIdleWarnCooldown(long cooldownMillis) {
+        long now = System.currentTimeMillis();
+        if (now - lastIdleWarnMillis < Math.max(1000L, cooldownMillis)) {
+            return false;
+        }
+        lastIdleWarnMillis = now;
+        return true;
     }
 
     /**

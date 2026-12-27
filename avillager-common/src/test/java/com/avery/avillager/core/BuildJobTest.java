@@ -224,4 +224,31 @@ class BuildJobTest {
         job.markCompleted();
         assertTrue(job.getRemainingRequiredMaterials().isEmpty());
     }
+
+    @Test
+    void pruneStaleClaimsAndPendingSummaryDetectDeadlockState() {
+        BuildJob job = createSampleJob();
+        UUID activeBot = UUID.randomUUID();
+        UUID ghostBot = UUID.randomUUID();
+
+        job.addWorker(activeBot);
+        job.addWorker(ghostBot);
+        assertTrue(job.claimIndex(0, ghostBot));
+        assertTrue(job.deferBlock(1, activeBot, 2000L, 4));
+        // 正常移除會釋放認領，並驗證 clearDeferred 與 PendingSummary
+        job.removeWorker(ghostBot);
+        assertEquals(0, job.pruneStaleClaims());
+
+        BuildJob.PendingSummary summary = job.getPendingSummary(activeBot);
+        assertEquals(3, summary.unresolved());
+        assertEquals(1, summary.deferred());
+        assertEquals(0, summary.claimedByOther());
+
+        job.clearDeferred();
+        assertFalse(job.hasDeferredBlocks());
+        assertFalse(job.isDeferredNow(1));
+
+        assertTrue(job.tryConsumeIdleWarnCooldown(5000L));
+        assertFalse(job.tryConsumeIdleWarnCooldown(5000L));
+    }
 }

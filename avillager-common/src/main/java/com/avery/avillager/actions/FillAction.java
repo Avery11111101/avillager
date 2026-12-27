@@ -44,6 +44,8 @@ public class FillAction implements BotTask {
     private static final int SAVE_EVERY_BLOCKS = 8;
     private static final double MIN_WORKER_SEPARATION = 4.5;
     private static final int SPREAD_SCAN_LIMIT = 256;
+    private static final int IDLE_WARN_TICKS = 40;
+    private static final long IDLE_WARN_COOLDOWN_MS = 10_000L;
 
     private final PluginConfig config;
     private final VersionAdapter adapter;
@@ -54,6 +56,7 @@ public class FillAction implements BotTask {
 
     private int cooldownTicks = 0;
     private int losBlockedTicks = 0;
+    private int idleWaitTicks = 0;
     private int currentClaimedIndex = -1;
     private boolean warnedUnloadedChunk = false;
     private boolean warnedPermission = false;
@@ -144,6 +147,7 @@ public class FillAction implements BotTask {
         this.currentClaimedIndex = -1;
         this.cooldownTicks = 0;
         this.losBlockedTicks = 0;
+        this.idleWaitTicks = 0;
         this.warnedUnloadedChunk = false;
         this.warnedPermission = false;
         this.warnedUnbreakable = false;
@@ -190,6 +194,7 @@ public class FillAction implements BotTask {
 
                 int reopened = verifyAndReopenMismatches(world);
                 if (reopened > 0) {
+                    idleWaitTicks = 0;
                     botManager.markDirty();
                     return;
                 }
@@ -210,9 +215,34 @@ public class FillAction implements BotTask {
                     botManager.saveAll();
                 }
                 bot.setTask(null);
+            } else if (!job.isPaused() && !bot.isPaused()) {
+                BotNavigator.stop(villager);
+                idleWaitTicks++;
+                if (idleWaitTicks >= IDLE_WARN_TICKS) {
+                    idleWaitTicks = 0;
+                    int pruned = job.pruneStaleClaims();
+                    if (pruned > 0) {
+                        return;
+                    }
+                    BuildJob.PendingSummary summary = job.getPendingSummary(bot.getBotId());
+                    if (summary.unresolved() == 0) {
+                        job.markIndexResolved(job.getIndex());
+                        return;
+                    }
+                    if (job.tryConsumeIdleWarnCooldown(IDLE_WARN_COOLDOWN_MS)) {
+                        owner.sendMessage(Component.text(
+                                "建築「" + job.getLabel() + "」目前有 " + summary.unresolved()
+                                        + " 格待施工暫停分配（延後重試 " + summary.deferred()
+                                        + " 格、其他隨從認領中 " + summary.claimedByOther()
+                                        + " 格）。系統將自動重試，若持續停住請確認目標周圍是否被方塊遮擋視線。",
+                                NamedTextColor.YELLOW
+                        ));
+                    }
+                }
             }
             return;
         }
+        idleWaitTicks = 0;
 
         Block block = world.getBlockAt(target.x(), target.y(), target.z());
         Location blockCenter = block.getLocation().add(0.5, 0.5, 0.5);
@@ -250,8 +280,18 @@ public class FillAction implements BotTask {
                     losBlockedTicks = 0;
                     if (currentClaimedIndex >= 0) {
                         // 延後重試而非永久標記完成，避免留下空洞
-                        boolean deferred = job.deferBlock(currentClaimedIndex, bot.getBotId(), 2500L, 4);
+                        int blockedIndex = currentClaimedIndex;
+                        boolean deferred = job.deferBlock(blockedIndex, bot.getBotId(), 2500L, 4);
                         currentClaimedIndex = -1;
+                        if (job.tryConsumeIdleWarnCooldown(IDLE_WARN_COOLDOWN_MS)) {
+                            String posText = "(" + target.x() + ", " + target.y() + ", " + target.z() + ")";
+                            owner.sendMessage(Component.text(
+                                    deferred
+                                            ? "方塊 " + posText + " 視線受阻，已暫緩並稍後重試。"
+                                            : "方塊 " + posText + " 多次視線受阻，已暫時略過。",
+                                    NamedTextColor.YELLOW
+                            ));
+                        }
                         if (!deferred) {
                             cooldownTicks = 1;
                         }

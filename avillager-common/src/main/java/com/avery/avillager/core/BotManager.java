@@ -816,6 +816,8 @@ public class BotManager {
             return 0;
         }
         job.setPaused(false);
+        job.pruneStaleClaims();
+        job.clearDeferred();
         int resumedCount = 0;
         for (BotInstance b : getBotsByOwner(ownerUuid)) {
             if (b.getCurrentTask() instanceof com.avery.avillager.actions.FillAction fill
