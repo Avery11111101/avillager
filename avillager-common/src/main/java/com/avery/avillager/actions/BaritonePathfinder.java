@@ -26,6 +26,8 @@ public final class BaritonePathfinder {
     public static final double COST_DESCEND_PER_EXTRA_BLOCK = 2.5;
     public static final double COST_BRIDGE = 11.5;
     public static final double COST_PILLAR = 13.0;
+    public static final double COST_BREAK_THROUGH = 22.0;
+    public static final double COST_BREAK_PER_BLOCK = 12.0;
     public static final double PENALTY_LIQUID = 8.0;
 
     private static final int[][] CARDINAL_DIRS = {
@@ -44,7 +46,8 @@ public final class BaritonePathfinder {
         ASCEND,
         DESCEND,
         BRIDGE,
-        PILLAR
+        PILLAR,
+        BREAK_THROUGH
     }
 
     public record BlockPos(int x, int y, int z) {
@@ -71,12 +74,17 @@ public final class BaritonePathfinder {
 
     public record PathOptions(
             boolean allowScaffold,
+            boolean allowBreakThrough,
             int maxExpandedNodes,
             int maxDropHeight,
             double heuristicWeight
     ) {
         public static PathOptions defaultBuild(boolean allowScaffold) {
-            return new PathOptions(allowScaffold, 320, 3, 1.15);
+            return defaultBuild(allowScaffold, false);
+        }
+
+        public static PathOptions defaultBuild(boolean allowScaffold, boolean allowBreakThrough) {
+            return new PathOptions(allowScaffold, allowBreakThrough, 320, 3, 1.15);
         }
     }
 
@@ -93,6 +101,32 @@ public final class BaritonePathfinder {
         boolean isReplaceableForScaffold(int x, int y, int z);
 
         boolean isInBounds(int x, int y, int z);
+
+        /**
+         * 判斷該方塊是否可暫時破壞以開路進出（例如非基岩、非流體、非容器且具備領地權限）。
+         */
+        default boolean isBreakableForTemp(int x, int y, int z) {
+            return false;
+        }
+    }
+
+    /**
+     * 判斷規劃出的路徑終點是否已進入目標 {@code reach} 範圍內。
+     */
+    public static boolean pathReachesGoal(
+            List<PathStep> path,
+            double goalX,
+            double goalY,
+            double goalZ,
+            double reach
+    ) {
+        if (path == null || path.isEmpty()) {
+            return false;
+        }
+        PathStep last = path.get(path.size() - 1);
+        double effectiveReach = Math.max(1.0, reach);
+        return distSqToGoal(last.x() + 0.5, last.y() + 1.0, last.z() + 0.5, goalX, goalY, goalZ)
+                <= effectiveReach * effectiveReach;
     }
 
     private static final class Node {
@@ -245,6 +279,18 @@ public final class BaritonePathfinder {
                     && world.isReplaceableForScaffold(nx, y - 1, nz)) {
                 result.add(PathStep.withScaffold(StepType.BRIDGE, nx, y, nz, nx, y - 1, nz));
             }
+
+            // 暫時破牆進出（允許破牆且前方有實心站腳地面，但身體或頭部被可破壞方塊阻擋）
+            if (options.allowBreakThrough()
+                    && world.isInBounds(nx, y + 1, nz)
+                    && !hasHeadroom(world, nx, y, nz)
+                    && world.isSolidSupport(nx, y - 1, nz)) {
+                boolean feetOk = world.isPassable(nx, y, nz) || world.isBreakableForTemp(nx, y, nz);
+                boolean headOk = world.isPassable(nx, y + 1, nz) || world.isBreakableForTemp(nx, y + 1, nz);
+                if (feetOk && headOk) {
+                    result.add(PathStep.move(StepType.BREAK_THROUGH, nx, y, nz));
+                }
+            }
         }
 
         // 2. 對角平走（檢查兩個轉角不穿牆、不卡縫）
@@ -291,6 +337,16 @@ public final class BaritonePathfinder {
             }
             case BRIDGE -> COST_BRIDGE;
             case PILLAR -> COST_PILLAR;
+            case BREAK_THROUGH -> {
+                int breakCount = 0;
+                if (!world.isPassable(step.x(), step.y(), step.z())) {
+                    breakCount++;
+                }
+                if (!world.isPassable(step.x(), step.y() + 1, step.z())) {
+                    breakCount++;
+                }
+                yield COST_BREAK_THROUGH + breakCount * COST_BREAK_PER_BLOCK;
+            }
         };
         if (world.isLiquid(step.x(), step.y(), step.z()) || world.isLiquid(step.x(), step.y() - 1, step.z())) {
             cost += PENALTY_LIQUID;

@@ -90,6 +90,7 @@ public final class VillagerMover {
     private final boolean keepScaffoldsUntilCleanup;
     private final int maxActiveScaffolds;
     private KeepBlockChecker keepBlockChecker;
+    private TempObstacleManager tempObstacles;
     private boolean persistScaffoldsInManager = false;
 
     private Location lastPosition = null;
@@ -118,6 +119,10 @@ public final class VillagerMover {
 
     public void setKeepBlockChecker(KeepBlockChecker keepBlockChecker) {
         this.keepBlockChecker = keepBlockChecker;
+    }
+
+    public void setTempObstacleManager(TempObstacleManager tempObstacles) {
+        this.tempObstacles = tempObstacles;
     }
 
     public void setPersistScaffoldsInManager(boolean persistScaffoldsInManager) {
@@ -538,16 +543,36 @@ public final class VillagerMover {
             );
             boolean allowScaffold = bot.getMode() == BotMode.CREATIVE || allowFreeScaffold
                     || hasAnyScaffoldMaterial(bot, botManager);
+            double planReach = Math.max(1.5, reach);
             BaritonePathfinder.WorldQuery query = createWorldQuery(world, owner, protection);
-            currentPath = BaritonePathfinder.findPath(
+            List<BaritonePathfinder.PathStep> normalPath = BaritonePathfinder.findPath(
                     start,
                     targetCenter.getX(),
                     targetCenter.getY(),
                     targetCenter.getZ(),
-                    Math.max(1.5, reach),
+                    planReach,
                     query,
-                    BaritonePathfinder.PathOptions.defaultBuild(allowScaffold)
+                    BaritonePathfinder.PathOptions.defaultBuild(allowScaffold, false)
             );
+            currentPath = normalPath;
+            // 若一般路線無法進入目標範圍（例如目標在封閉室內），再啟用暫時破牆進出規劃
+            if (tempObstacles != null && !BaritonePathfinder.pathReachesGoal(
+                    normalPath, targetCenter.getX(), targetCenter.getY(), targetCenter.getZ(), planReach)) {
+                List<BaritonePathfinder.PathStep> breachPath = BaritonePathfinder.findPath(
+                        start,
+                        targetCenter.getX(),
+                        targetCenter.getY(),
+                        targetCenter.getZ(),
+                        planReach,
+                        query,
+                        BaritonePathfinder.PathOptions.defaultBuild(allowScaffold, true)
+                );
+                if (BaritonePathfinder.pathReachesGoal(
+                        breachPath, targetCenter.getX(), targetCenter.getY(), targetCenter.getZ(), planReach)
+                        || isPathCloser(breachPath, normalPath, targetCenter)) {
+                    currentPath = breachPath;
+                }
+            }
             pathIndex = 0;
             stepStuckTicks = 0;
             pathReplanCooldown = currentPath.isEmpty() ? BARITONE_REPLAN_COOLDOWN_TICKS : 8;
@@ -559,6 +584,28 @@ public final class VillagerMover {
 
         BaritonePathfinder.PathStep step = currentPath.get(pathIndex);
         Location waypoint = new Location(world, step.x() + 0.5, step.y(), step.z() + 0.5);
+
+        // 若為暫時破牆進出步驟，先依序拆開前方阻擋腳部／頭部的方塊，事後由 TempObstacleManager 放回
+        if (step.type() == BaritonePathfinder.StepType.BREAK_THROUGH && tempObstacles != null) {
+            Block feetBlock = world.getBlockAt(step.x(), step.y(), step.z());
+            Block headBlock = world.getBlockAt(step.x(), step.y() + 1, step.z());
+            Block toBreak = !feetBlock.isPassable() ? feetBlock : (!headBlock.isPassable() ? headBlock : null);
+            if (toBreak != null) {
+                if (scaffoldCooldown > 0) {
+                    stepStuckTicks++;
+                    return true;
+                }
+                if (tempObstacles.removeTemporarily(villager, owner, toBreak, coreProtect, protection)) {
+                    scaffoldCooldown = Math.max(2, SCAFFOLD_COOLDOWN_TICKS / 2);
+                    stepStuckTicks = 0;
+                    return true;
+                } else {
+                    currentPath = List.of();
+                    pathReplanCooldown = 10;
+                    return false;
+                }
+            }
+        }
 
         // 若需要暫時墊腳／搭橋，先在指定位置放置暫時方塊（記錄原始 BlockData 供事後還原）
         if (step.needsScaffold()) {
@@ -674,7 +721,37 @@ public final class VillagerMover {
             public boolean isInBounds(int x, int y, int z) {
                 return y >= world.getMinHeight() && y < world.getMaxHeight();
             }
+
+            @Override
+            public boolean isBreakableForTemp(int x, int y, int z) {
+                if (tempObstacles == null || !world.isChunkLoaded(x >> 4, z >> 4)) {
+                    return false;
+                }
+                return tempObstacles.canTemporarilyRemove(owner, world.getBlockAt(x, y, z), protection);
+            }
         };
+    }
+
+    private static boolean isPathCloser(
+            List<BaritonePathfinder.PathStep> candidate,
+            List<BaritonePathfinder.PathStep> baseline,
+            Location targetCenter
+    ) {
+        if (candidate == null || candidate.isEmpty()) {
+            return false;
+        }
+        if (baseline == null || baseline.isEmpty()) {
+            return true;
+        }
+        BaritonePathfinder.PathStep cLast = candidate.get(candidate.size() - 1);
+        BaritonePathfinder.PathStep bLast = baseline.get(baseline.size() - 1);
+        double cDistSq = square(cLast.x() + 0.5 - targetCenter.getX())
+                + square(cLast.y() + 1.0 - targetCenter.getY())
+                + square(cLast.z() + 0.5 - targetCenter.getZ());
+        double bDistSq = square(bLast.x() + 0.5 - targetCenter.getX())
+                + square(bLast.y() + 1.0 - targetCenter.getY())
+                + square(bLast.z() + 0.5 - targetCenter.getZ());
+        return cDistSq + 0.25 < bDistSq;
     }
 
     /**

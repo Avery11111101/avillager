@@ -25,7 +25,7 @@ import java.util.function.Predicate;
  */
 public final class TempObstacleManager {
 
-    private static final int MAX_TEMP_REMOVED = 12;
+    private static final int MAX_TEMP_REMOVED = 24;
 
     public record RemovedBlock(
             UUID worldUuid,
@@ -162,6 +162,10 @@ public final class TempObstacleManager {
         if (protection != null && owner != null && !protection.canPlace(owner, block, rb.material())) {
             return true;
         }
+        // 若隨從目前正站在該格（腳部或頭部），先暫緩還原以免卡牆窒息
+        if (isEntityOccupying(entity, world, rb.x(), rb.y(), rb.z())) {
+            return false;
+        }
         Location center = block.getLocation().add(0.5, 0.5, 0.5);
         if (entity != null && entity.getWorld().equals(world)) {
             LineOfSightChecker.lookAt(entity, center);
@@ -173,6 +177,17 @@ public final class TempObstacleManager {
             coreProtect.logPlacement(owner.getName(), block.getLocation(), rb.material(), rb.originalData());
         }
         return true;
+    }
+
+    private static boolean isEntityOccupying(LivingEntity entity, World world, int x, int y, int z) {
+        if (entity == null || !entity.getWorld().equals(world)) {
+            return false;
+        }
+        Location loc = entity.getLocation();
+        int ex = loc.getBlockX();
+        int ey = loc.getBlockY();
+        int ez = loc.getBlockZ();
+        return ex == x && ez == z && (ey == y || ey + 1 == y);
     }
 
     public int getRemovedCount() {

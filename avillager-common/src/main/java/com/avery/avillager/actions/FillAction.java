@@ -109,6 +109,7 @@ public class FillAction implements BotTask {
         this.job = job;
         this.mover = new VillagerMover(config.isAllowFreeScaffold(), true);
         this.mover.setPersistScaffoldsInManager(true);
+        this.mover.setTempObstacleManager(this.tempObstacles);
         this.mover.setKeepBlockChecker((worldUuid, x, y, z, material) -> {
             if (!job.getWorldUuid().equals(worldUuid)) {
                 return false;

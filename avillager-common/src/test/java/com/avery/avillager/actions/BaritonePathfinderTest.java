@@ -14,6 +14,7 @@ class BaritonePathfinderTest {
     private static final class FakeWorld implements BaritonePathfinder.WorldQuery {
         final Set<BaritonePathfinder.BlockPos> solids = new HashSet<>();
         final Set<BaritonePathfinder.BlockPos> liquids = new HashSet<>();
+        final Set<BaritonePathfinder.BlockPos> unbreakable = new HashSet<>();
 
         void fillFloor(int minX, int maxX, int y, int minZ, int maxZ) {
             for (int x = minX; x <= maxX; x++) {
@@ -58,6 +59,12 @@ class BaritonePathfinderTest {
         @Override
         public boolean isInBounds(int x, int y, int z) {
             return y >= -64 && y < 320;
+        }
+
+        @Override
+        public boolean isBreakableForTemp(int x, int y, int z) {
+            BaritonePathfinder.BlockPos pos = new BaritonePathfinder.BlockPos(x, y, z);
+            return solids.contains(pos) && !unbreakable.contains(pos) && !liquids.contains(pos);
         }
     }
 
@@ -167,5 +174,78 @@ class BaritonePathfinderTest {
 
         assertTrue(path.stream().noneMatch(s -> s.type() == BaritonePathfinder.StepType.DIAGONAL && s.x() == 1 && s.z() == 1),
                 "兩側轉角被擋住時，不應穿角對角移動");
+    }
+
+    @Test
+    void breaksThroughSealedWallWhenEnabled() {
+        FakeWorld world = new FakeWorld();
+        world.fillFloor(-2, 8, 0, -4, 4);
+        // 在 x=3..7, z=-2..2 圍成完全封閉的小房間（高 2 格）
+        for (int x = 3; x <= 7; x++) {
+            world.addSolid(x, 1, -2);
+            world.addSolid(x, 2, -2);
+            world.addSolid(x, 1, 2);
+            world.addSolid(x, 2, 2);
+        }
+        for (int z = -2; z <= 2; z++) {
+            world.addSolid(3, 1, z);
+            world.addSolid(3, 2, z);
+            world.addSolid(7, 1, z);
+            world.addSolid(7, 2, z);
+        }
+
+        List<BaritonePathfinder.PathStep> normal = BaritonePathfinder.findPath(
+                new BaritonePathfinder.BlockPos(0, 1, 0),
+                5.5, 2.0, 0.5,
+                1.2,
+                world,
+                BaritonePathfinder.PathOptions.defaultBuild(false, false)
+        );
+        assertFalse(BaritonePathfinder.pathReachesGoal(normal, 5.5, 2.0, 0.5, 1.2),
+                "未啟用破牆時，不應進入完全封閉的房間");
+
+        List<BaritonePathfinder.PathStep> breach = BaritonePathfinder.findPath(
+                new BaritonePathfinder.BlockPos(0, 1, 0),
+                5.5, 2.0, 0.5,
+                1.2,
+                world,
+                BaritonePathfinder.PathOptions.defaultBuild(false, true)
+        );
+        assertTrue(BaritonePathfinder.pathReachesGoal(breach, 5.5, 2.0, 0.5, 1.2),
+                "啟用破牆時，應規劃出破牆進入房間的路線");
+        assertTrue(breach.stream().anyMatch(s -> s.type() == BaritonePathfinder.StepType.BREAK_THROUGH),
+                "路線應包含 BREAK_THROUGH 步驟");
+    }
+
+    @Test
+    void respectsUnbreakableBlocksWhenBreaching() {
+        FakeWorld world = new FakeWorld();
+        world.fillFloor(-2, 8, 0, -4, 4);
+        for (int x = 3; x <= 7; x++) {
+            for (int y = 1; y <= 2; y++) {
+                world.addSolid(x, y, -2);
+                world.addSolid(x, y, 2);
+                world.unbreakable.add(new BaritonePathfinder.BlockPos(x, y, -2));
+                world.unbreakable.add(new BaritonePathfinder.BlockPos(x, y, 2));
+            }
+        }
+        for (int z = -2; z <= 2; z++) {
+            for (int y = 1; y <= 2; y++) {
+                world.addSolid(3, y, z);
+                world.addSolid(7, y, z);
+                world.unbreakable.add(new BaritonePathfinder.BlockPos(3, y, z));
+                world.unbreakable.add(new BaritonePathfinder.BlockPos(7, y, z));
+            }
+        }
+
+        List<BaritonePathfinder.PathStep> path = BaritonePathfinder.findPath(
+                new BaritonePathfinder.BlockPos(0, 1, 0),
+                5.5, 2.0, 0.5,
+                1.2,
+                world,
+                BaritonePathfinder.PathOptions.defaultBuild(false, true)
+        );
+        assertFalse(BaritonePathfinder.pathReachesGoal(path, 5.5, 2.0, 0.5, 1.2),
+                "不可破壞牆壁不應被規劃為破牆路徑");
     }
 }
