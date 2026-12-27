@@ -27,7 +27,9 @@ import org.bukkit.event.entity.EntityDeathEvent;
 import org.bukkit.event.player.PlayerInteractEntityEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.world.ChunkLoadEvent;
 import org.bukkit.event.world.ChunkUnloadEvent;
+import org.bukkit.event.world.EntitiesLoadEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.projectiles.ProjectileSource;
@@ -141,6 +143,11 @@ public class BotProtectionListener implements Listener {
                         shared[i] = null;
                     }
                 }
+                botManager.invalidateAndCloseInventoryViews(
+                        bot.getOwnerUuid(),
+                        null,
+                        "隨從已陣亡並掉落共用背包物品，已關閉開啟中的背包介面。"
+                );
                 dropNote = "你最後一隻聰明村民 " + bot.getShortLabel() + " 不幸陣亡，共用背包物品已掉落。";
             } else {
                 dropNote = "你的聰明村民 " + bot.getShortLabel() + " 不幸陣亡（共用背包物品已安全保留）。";
@@ -156,6 +163,12 @@ public class BotProtectionListener implements Listener {
                         deathLoc.getWorld().dropItemNaturally(deathLoc, item.clone());
                     }
                 }
+                bot.setInventoryContents(null, botManager.getConfig().getInventorySize());
+                botManager.invalidateAndCloseInventoryViews(
+                        bot.getOwnerUuid(),
+                        bot,
+                        "隨從已陣亡並掉落獨立背包物品，已關閉開啟中的背包介面。"
+                );
             }
             dropNote = (!willAutoRespawn && shouldDrop)
                     ? "你的聰明村民 " + bot.getShortLabel() + " 不幸陣亡，獨立背包物品已掉落在死亡地點。"
@@ -163,38 +176,53 @@ public class BotProtectionListener implements Listener {
         }
 
         Player owner = Bukkit.getPlayer(bot.getOwnerUuid());
-        botManager.removeBotRecord(bot);
-
-        // 若開啟自動重生且擁有者在線，預設在玩家附近重新召喚「原本那一隻」並走回死亡地點繼續任務
         final BotTask resumeRef = buildResumeTaskCopy(taskToResume, ownerJob);
-        if (willAutoRespawn && owner != null && owner.isOnline()) {
-            int delayTicks = botManager.getConfig().getRespawnDelayTicks();
-            double seconds = delayTicks / 20.0;
-            owner.sendMessage(Component.text(
-                    dropNote + " 將在 " + String.format("%.1f", seconds) + " 秒後於你附近重新召喚並返回死亡地點繼續任務。",
-                    NamedTextColor.YELLOW
-            ));
-            Bukkit.getScheduler().runTaskLater(botManager.getPlugin(), () -> {
-                Player onlineOwner = Bukkit.getPlayer(bot.getOwnerUuid());
-                if (onlineOwner == null || !onlineOwner.isOnline()) {
-                    return;
-                }
-                BotInstance respawned = botManager.respawnExistingBot(bot, onlineOwner, deathLoc, resumeRef);
-                if (respawned != null) {
-                    if (resumeRef != null && botManager.getConfig().isWalkBackToDeathLocation()) {
-                        onlineOwner.sendMessage(Component.text(
-                                "你的聰明的村名 " + respawned.getShortLabel() + " 已在你附近重新召喚，正在前往死亡地點繼續原本的任務！",
-                                NamedTextColor.GREEN
-                        ));
-                    } else {
-                        onlineOwner.sendMessage(Component.text(
-                                "你的聰明的村名 " + respawned.getShortLabel() + " 已在你附近重新召喚！",
-                                NamedTextColor.GREEN
-                        ));
+
+        if (willAutoRespawn) {
+            // 保留隨從紀錄並佔用名額，避免延遲期間玩家離線消失或提前重召突破人數上限
+            bot.setEntityUuid(null);
+            bot.setPendingRespawn(true);
+            bot.setPendingRespawnDeathLoc(deathLoc);
+            bot.setPendingRespawnTask(resumeRef);
+            botManager.saveAll();
+
+            if (owner != null && owner.isOnline()) {
+                int delayTicks = botManager.getConfig().getRespawnDelayTicks();
+                double seconds = delayTicks / 20.0;
+                owner.sendMessage(Component.text(
+                        dropNote + " 將在 " + String.format("%.1f", seconds) + " 秒後於你附近重新召喚並返回死亡地點繼續任務。",
+                        NamedTextColor.YELLOW
+                ));
+                Bukkit.getScheduler().runTaskLater(botManager.getPlugin(), () -> {
+                    if (!bot.isPendingRespawn() || botManager.getBotById(bot.getBotId()) == null) {
+                        return;
                     }
-                }
-            }, delayTicks);
-        } else if (owner != null && owner.isOnline()) {
+                    Player onlineOwner = Bukkit.getPlayer(bot.getOwnerUuid());
+                    if (onlineOwner == null || !onlineOwner.isOnline()) {
+                        // 擁有者已離線：保留待重生紀錄，待其下次登入時自動重新召喚
+                        return;
+                    }
+                    BotInstance respawned = botManager.respawnExistingBot(bot, onlineOwner, deathLoc, resumeRef);
+                    if (respawned != null) {
+                        if (resumeRef != null && botManager.getConfig().isWalkBackToDeathLocation()) {
+                            onlineOwner.sendMessage(Component.text(
+                                    "你的聰明的村名 " + respawned.getShortLabel() + " 已在你附近重新召喚，正在前往死亡地點繼續原本的任務！",
+                                    NamedTextColor.GREEN
+                            ));
+                        } else {
+                            onlineOwner.sendMessage(Component.text(
+                                    "你的聰明的村名 " + respawned.getShortLabel() + " 已在你附近重新召喚！",
+                                    NamedTextColor.GREEN
+                            ));
+                        }
+                    }
+                }, delayTicks);
+            }
+            return;
+        }
+
+        botManager.removeBotRecord(bot);
+        if (owner != null && owner.isOnline()) {
             if (ownerJob != null && !ownerJob.isCompleted()) {
                 dropNote += " 建築進度已保留，重新召喚後可於建築管理面板繼續施工。";
             }
@@ -215,7 +243,14 @@ public class BotProtectionListener implements Listener {
 
     @EventHandler
     public void onPlayerJoin(PlayerJoinEvent event) {
-        botManager.reapplyOwnerBotSkins(event.getPlayer());
+        Player player = event.getPlayer();
+        botManager.reapplyOwnerBotSkins(player);
+        // 延遲數 tick 等待玩家實體與世界就緒後，再為待重生隨從重新召喚
+        Bukkit.getScheduler().runTaskLater(botManager.getPlugin(), () -> {
+            if (player.isOnline()) {
+                botManager.respawnPendingBots(player);
+            }
+        }, 5L);
     }
 
     @EventHandler
@@ -227,8 +262,39 @@ public class BotProtectionListener implements Listener {
     public void onChunkUnload(ChunkUnloadEvent event) {
         for (Entity entity : event.getChunk().getEntities()) {
             BotInstance bot = botManager.getBotByEntity(entity);
-            if (bot != null && bot.getCurrentTask() != null) {
-                bot.setPaused(true);
+            if (bot == null) {
+                continue;
+            }
+            BotTask task = bot.getCurrentTask();
+            // FollowAction / PickupAction 在實體暫時未載入時原本即會等待，無需額外暫停
+            if (task == null || task instanceof FollowAction || task instanceof PickupAction) {
+                continue;
+            }
+            if (!bot.isPaused()) {
+                bot.setPausedByChunkUnload(true);
+            }
+        }
+    }
+
+    @EventHandler
+    public void onChunkLoad(ChunkLoadEvent event) {
+        resumeChunkUnloadedBots(java.util.Arrays.asList(event.getChunk().getEntities()));
+    }
+
+    @EventHandler
+    public void onEntitiesLoad(EntitiesLoadEvent event) {
+        resumeChunkUnloadedBots(event.getEntities());
+    }
+
+    private void resumeChunkUnloadedBots(Iterable<Entity> entities) {
+        for (Entity entity : entities) {
+            BotInstance bot = botManager.getBotByEntity(entity);
+            if (bot == null || !bot.isPausedByChunkUnload()) {
+                continue;
+            }
+            Player owner = Bukkit.getPlayer(bot.getOwnerUuid());
+            if (owner != null && owner.isOnline()) {
+                bot.setPaused(false);
             }
         }
     }

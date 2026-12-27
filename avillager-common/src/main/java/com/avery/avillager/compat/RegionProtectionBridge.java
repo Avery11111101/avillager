@@ -22,7 +22,11 @@ import java.util.logging.Logger;
  */
 public final class RegionProtectionBridge {
 
+    private static final long REFLECTION_WARN_INTERVAL_MS = 60_000L;
+
     private final Logger logger;
+    private long lastWgWarnTimeMs = 0L;
+    private long lastResWarnTimeMs = 0L;
     private boolean worldGuardAvailable;
     private Object worldGuardPlugin;
     private Method wgCreateQuery;
@@ -252,8 +256,10 @@ public final class RegionProtectionBridge {
                 case NONE -> Boolean.TRUE;
             };
             return Boolean.TRUE.equals(allowed);
-        } catch (ReflectiveOperationException ignored) {
-            return true;
+        } catch (ReflectiveOperationException ex) {
+            // 反射失敗採 Fail-Closed（拒絕操作），並節流輸出警告避免每 tick 洗版
+            warnReflectionFailure("WorldGuard", true, ex);
+            return false;
         }
     }
 
@@ -293,9 +299,28 @@ public final class RegionProtectionBridge {
                 }
             }
             return true;
-        } catch (ReflectiveOperationException ignored) {
-            return true;
+        } catch (ReflectiveOperationException ex) {
+            // 反射失敗採 Fail-Closed（拒絕操作），並節流輸出警告避免每 tick 洗版
+            warnReflectionFailure("Residence", false, ex);
+            return false;
         }
+    }
+
+    private void warnReflectionFailure(String pluginName, boolean isWorldGuard, ReflectiveOperationException ex) {
+        if (logger == null) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        long last = isWorldGuard ? lastWgWarnTimeMs : lastResWarnTimeMs;
+        if (now - last < REFLECTION_WARN_INTERVAL_MS) {
+            return;
+        }
+        if (isWorldGuard) {
+            lastWgWarnTimeMs = now;
+        } else {
+            lastResWarnTimeMs = now;
+        }
+        logger.warning(pluginName + " 權限檢查反射呼叫失敗，已基於安全原則拒絕操作（Fail-Closed）：" + ex.getMessage());
     }
 
     private Method findPlayerHasStringMethod(Class<?> permsClass) {

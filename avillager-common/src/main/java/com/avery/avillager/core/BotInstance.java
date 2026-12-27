@@ -27,6 +27,10 @@ public class BotInstance {
     private BotTask currentTask;
     private BuildJob buildJob;
     private boolean paused;
+    private boolean pausedByChunkUnload;
+    private boolean pendingRespawn;
+    private Location pendingRespawnDeathLoc;
+    private BotTask pendingRespawnTask;
 
     /** 近期攻擊擁有者的威脅實體 UUID 與過期時間戳（毫秒） */
     private UUID threatTargetUuid;
@@ -102,7 +106,40 @@ public class BotInstance {
     public BuildJob getBuildJob() { return buildJob; }
     public void setBuildJob(BuildJob buildJob) { this.buildJob = buildJob; }
     public boolean isPaused() { return paused; }
-    public void setPaused(boolean paused) { this.paused = paused; }
+    public void setPaused(boolean paused) {
+        this.paused = paused;
+        if (!paused) {
+            this.pausedByChunkUnload = false;
+        }
+    }
+
+    public boolean isPausedByChunkUnload() { return pausedByChunkUnload; }
+    public void setPausedByChunkUnload(boolean pausedByChunkUnload) {
+        this.pausedByChunkUnload = pausedByChunkUnload;
+        if (pausedByChunkUnload) {
+            this.paused = true;
+        }
+    }
+
+    public boolean isPendingRespawn() { return pendingRespawn; }
+    public void setPendingRespawn(boolean pendingRespawn) {
+        this.pendingRespawn = pendingRespawn;
+        if (!pendingRespawn) {
+            this.pendingRespawnDeathLoc = null;
+            this.pendingRespawnTask = null;
+        }
+    }
+
+    public Location getPendingRespawnDeathLoc() {
+        return pendingRespawnDeathLoc == null ? null : pendingRespawnDeathLoc.clone();
+    }
+
+    public void setPendingRespawnDeathLoc(Location pendingRespawnDeathLoc) {
+        this.pendingRespawnDeathLoc = (pendingRespawnDeathLoc == null) ? null : pendingRespawnDeathLoc.clone();
+    }
+
+    public BotTask getPendingRespawnTask() { return pendingRespawnTask; }
+    public void setPendingRespawnTask(BotTask pendingRespawnTask) { this.pendingRespawnTask = pendingRespawnTask; }
 
     public void setTask(BotTask newTask) {
         if (this.currentTask != null) {
@@ -110,6 +147,7 @@ public class BotInstance {
         }
         this.currentTask = newTask;
         this.paused = false;
+        this.pausedByChunkUnload = false;
         if (this.currentTask != null) {
             this.currentTask.start(this);
         }
@@ -122,6 +160,9 @@ public class BotInstance {
     }
 
     public String getStatusText() {
+        if (pendingRespawn) {
+            return "等待重生中";
+        }
         if (paused) {
             return "已暫停";
         }

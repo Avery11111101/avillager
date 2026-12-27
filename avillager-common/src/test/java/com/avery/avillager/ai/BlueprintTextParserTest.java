@@ -45,4 +45,15 @@ class BlueprintTextParserTest {
         assertFalse(result.valid());
         assertNotNull(result.errorMessage());
     }
+
+    @Test
+    void rejectsExcessiveBlocksFromHouseExpansion() {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 10; i++) {
+            sb.append("HOUSE cottage 7 7 4 gable oak_planks\n");
+        }
+        BlueprintTextParser.ParseResult result = BlueprintTextParser.parse(0, 64, 0, sb.toString(), "預設", 200);
+        assertFalse(result.valid());
+        assertTrue(result.errorMessage().contains("超過上限"));
+    }
 }

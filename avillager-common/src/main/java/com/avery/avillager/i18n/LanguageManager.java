@@ -82,12 +82,17 @@ public class LanguageManager {
         // 載入內建繁體中文作為最終回退來源
         this.defaultFallback = loadBundledYaml(DEFAULT_LANGUAGE);
 
+        Path normalizedLangDir = langDir.toAbsolutePath().normalize();
         String targetLang = normalizeLanguageCode(requestedLanguage);
-        Path targetFile = langDir.resolve(targetLang + ".yml");
-        if (!Files.exists(targetFile)) {
+        Path targetFile = langDir.resolve(targetLang + ".yml").toAbsolutePath().normalize();
+        if (!targetFile.startsWith(normalizedLangDir) || targetFile.equals(normalizedLangDir)) {
+            logWarning("偵測到不合法的語言路徑（" + targetLang + "），已自動回退為預設語言 " + DEFAULT_LANGUAGE + "。");
+            targetLang = DEFAULT_LANGUAGE;
+            targetFile = normalizedLangDir.resolve(targetLang + ".yml");
+        } else if (!Files.exists(targetFile)) {
             logWarning("找不到語言檔 lang/" + targetLang + ".yml，已自動回退為預設語言 " + DEFAULT_LANGUAGE + "。");
             targetLang = DEFAULT_LANGUAGE;
-            targetFile = langDir.resolve(targetLang + ".yml");
+            targetFile = normalizedLangDir.resolve(targetLang + ".yml");
         }
 
         this.activeLanguage = targetLang;

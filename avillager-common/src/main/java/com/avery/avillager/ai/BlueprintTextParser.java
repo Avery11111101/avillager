@@ -17,6 +17,8 @@ import java.util.List;
  */
 public final class BlueprintTextParser {
 
+    public static final int DEFAULT_MAX_BLOCKS = 50_000;
+
     public record ParseResult(
             boolean valid,
             String label,
@@ -32,12 +34,19 @@ public final class BlueprintTextParser {
         if (origin == null) {
             return new ParseResult(false, fallbackLabel, List.of(), "起點座標不可為 null。");
         }
-        return parse(origin.getBlockX(), origin.getBlockY(), origin.getBlockZ(), rawText, fallbackLabel);
+        return parse(origin.getBlockX(), origin.getBlockY(), origin.getBlockZ(), rawText, fallbackLabel, DEFAULT_MAX_BLOCKS);
     }
 
     public static ParseResult parse(int originX, int originY, int originZ, String rawText, String fallbackLabel) {
+        return parse(originX, originY, originZ, rawText, fallbackLabel, DEFAULT_MAX_BLOCKS);
+    }
+
+    public static ParseResult parse(int originX, int originY, int originZ, String rawText, String fallbackLabel, int maxBlocks) {
         if (rawText == null || rawText.isBlank()) {
             return new ParseResult(false, fallbackLabel, List.of(), "藍圖內容為空。");
+        }
+        if (maxBlocks <= 0) {
+            return new ParseResult(false, fallbackLabel, List.of(), "藍圖方塊上限設定無效。");
         }
 
         List<HouseBlueprint.PlannedBlock> blocks = new ArrayList<>();
@@ -67,6 +76,10 @@ public final class BlueprintTextParser {
                         parsed.style(), parsed.width(), parsed.depth(), parsed.wallHeight(),
                         parsed.roofType(), parsed.material()
                 );
+                if (generated.size() > maxBlocks || blocks.size() > maxBlocks - generated.size()) {
+                    return new ParseResult(false, label, List.of(),
+                            "藍圖方塊數超過上限（" + maxBlocks + " 格），請縮小藍圖範圍。");
+                }
                 blocks.addAll(generated);
                 label = "建造 " + parsed.style() + " 房屋（" + parsed.roofType() + "）";
                 continue;
@@ -95,6 +108,10 @@ public final class BlueprintTextParser {
                         "第 " + lineNum + " 行有無效的方塊材質：" + tokens[offset + 3]);
             }
 
+            if (blocks.size() >= maxBlocks) {
+                return new ParseResult(false, label, List.of(),
+                        "藍圖方塊數超過上限（" + maxBlocks + " 格），請縮小藍圖範圍。");
+            }
             blocks.add(new HouseBlueprint.PlannedBlock(originX + dx, originY + dy, originZ + dz, mat));
         }
 

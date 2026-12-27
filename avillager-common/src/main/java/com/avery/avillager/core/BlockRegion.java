@@ -12,6 +12,9 @@ import java.util.UUID;
  */
 public class BlockRegion {
 
+    /** 預設單次選區體積上限，避免超大選區一次展開導致記憶體耗盡（OOM）。 */
+    public static final long DEFAULT_MAX_VOLUME = 50_000L;
+
     public record BlockCoord(int x, int y, int z) {
     }
 
@@ -95,10 +98,24 @@ public class BlockRegion {
 
     /**
      * 產生由上往下的座標清單，避免隨從先挖掉腳下方塊而摔落或卡住。
+     * 預設採用 {@link #DEFAULT_MAX_VOLUME} 作為體積上限。
      */
     public List<BlockCoord> toTopDownCoords() {
-        int volume = (int) Math.min(getVolume(), Integer.MAX_VALUE);
-        List<BlockCoord> coords = new ArrayList<>(volume);
+        return toTopDownCoords(DEFAULT_MAX_VOLUME);
+    }
+
+    /**
+     * 產生由上往下的座標清單，並驗證選區體積不超過指定上限，避免超大選區造成記憶體耗盡。
+     */
+    public List<BlockCoord> toTopDownCoords(long maxVolume) {
+        long volume = getVolume();
+        if (maxVolume <= 0L || volume > maxVolume) {
+            throw new IllegalArgumentException(
+                    "選區體積（" + volume + " 格）超過允許上限（" + maxVolume + " 格）。"
+            );
+        }
+        int capacity = (int) Math.min(volume, Integer.MAX_VALUE);
+        List<BlockCoord> coords = new ArrayList<>(capacity);
         for (int y = maxY; y >= minY; y--) {
             for (int x = minX; x <= maxX; x++) {
                 for (int z = minZ; z <= maxZ; z++) {

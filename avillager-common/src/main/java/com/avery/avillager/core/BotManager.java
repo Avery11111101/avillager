@@ -229,7 +229,15 @@ public class BotManager {
         if (ownerUuid == null || mode == null) {
             return;
         }
+        InventoryMode previous = getEffectiveInventoryMode(ownerUuid);
         inventoryModeByOwner.put(ownerUuid, mode);
+        if (previous != mode) {
+            invalidateAndCloseInventoryViews(
+                    ownerUuid,
+                    null,
+                    "背包模式已切換為「" + mode.getDisplayName() + "」，已關閉原本開啟的隨從背包介面。"
+            );
+        }
         saveAll();
     }
 
@@ -822,7 +830,19 @@ public class BotManager {
      * 將修改後的背包陣列寫回對應儲存體（PLAYER 模式會即時寫回玩家本體背包）。
      */
     public void commitEffectiveInventory(BotInstance bot, ItemStack[] contents) {
-        InventoryMode mode = getEffectiveInventoryMode(bot.getOwnerUuid());
+        if (bot == null) {
+            return;
+        }
+        commitEffectiveInventory(bot, contents, getEffectiveInventoryMode(bot.getOwnerUuid()));
+    }
+
+    /**
+     * 依指定 {@link InventoryMode} 寫回背包內容，避免關閉舊 GUI 時跨模式覆蓋或因 54 > 36 造成崩潰。
+     */
+    public void commitEffectiveInventory(BotInstance bot, ItemStack[] contents, InventoryMode mode) {
+        if (bot == null || mode == null) {
+            return;
+        }
         switch (mode) {
             case SHARED -> {
                 ItemStack[] normalized = normalizeArray(contents, config.getInventorySize());
@@ -836,7 +856,9 @@ public class BotManager {
             case PLAYER -> {
                 Player owner = Bukkit.getPlayer(bot.getOwnerUuid());
                 if (owner != null && owner.isOnline()) {
-                    owner.getInventory().setStorageContents(contents);
+                    if (contents != null && contents.length <= 36) {
+                        owner.getInventory().setStorageContents(contents);
+                    }
                 } else {
                     sharedInventoriesByOwner.put(bot.getOwnerUuid(), normalizeArray(contents, config.getInventorySize()));
                 }
@@ -949,6 +971,9 @@ public class BotManager {
             return null;
         }
 
+        Location effectiveDeathLoc = (deathLoc != null) ? deathLoc : oldBot.getPendingRespawnDeathLoc();
+        BotTask effectiveTask = (previousTask != null) ? previousTask : oldBot.getPendingRespawnTask();
+
         Location spawnLoc = owner.getLocation();
         Class<? extends LivingEntity> entityClass = (config.getEntityType() == BotEntityType.VILLAGER)
                 ? Villager.class
@@ -970,6 +995,7 @@ public class BotManager {
             adapter.applyPlayerSkin(plugin, spawned, owner, oldBot.getSkinName(), null);
         }
 
+        oldBot.setPendingRespawn(false);
         oldBot.setEntityUuid(spawned.getUniqueId());
         BuildJob ownerJob = getBuildJob(oldBot.getOwnerUuid());
         if (ownerJob != null) {
@@ -978,16 +1004,16 @@ public class BotManager {
         registerBot(oldBot);
         selectedBotByOwner.putIfAbsent(oldBot.getOwnerUuid(), oldBot.getBotId());
 
-        if (previousTask != null) {
-            if (config.isWalkBackToDeathLocation() && deathLoc != null && deathLoc.getWorld() != null) {
-                oldBot.setTask(new com.avery.avillager.actions.ReturnAndResumeTask(this, deathLoc, previousTask));
+        if (effectiveTask != null) {
+            if (config.isWalkBackToDeathLocation() && effectiveDeathLoc != null && effectiveDeathLoc.getWorld() != null) {
+                oldBot.setTask(new com.avery.avillager.actions.ReturnAndResumeTask(this, effectiveDeathLoc, effectiveTask));
             } else {
-                oldBot.setTask(previousTask);
+                oldBot.setTask(effectiveTask);
             }
         } else if (ownerJob != null && !ownerJob.isCompleted() && !ownerJob.isPaused()) {
             BotTask resumeBuild = new com.avery.avillager.actions.FillAction(config, adapter, this, ownerJob);
-            if (config.isWalkBackToDeathLocation() && deathLoc != null && deathLoc.getWorld() != null) {
-                oldBot.setTask(new com.avery.avillager.actions.ReturnAndResumeTask(this, deathLoc, resumeBuild));
+            if (config.isWalkBackToDeathLocation() && effectiveDeathLoc != null && effectiveDeathLoc.getWorld() != null) {
+                oldBot.setTask(new com.avery.avillager.actions.ReturnAndResumeTask(this, effectiveDeathLoc, resumeBuild));
             } else {
                 oldBot.setTask(resumeBuild);
             }
@@ -997,10 +1023,72 @@ public class BotManager {
         return oldBot;
     }
 
+    /**
+     * 玩家重新上線時，為名下所有處於待重生狀態（{@code pendingRespawn}）的隨從重新召喚實體。
+     */
+    public void respawnPendingBots(Player owner) {
+        if (owner == null || !owner.isOnline()) {
+            return;
+        }
+        for (BotInstance bot : getBotsByOwner(owner.getUniqueId())) {
+            if (!bot.isPendingRespawn()) {
+                continue;
+            }
+            BotInstance respawned = respawnExistingBot(bot, owner, null, null);
+            if (respawned != null) {
+                owner.sendMessage(Component.text(
+                        "你的聰明的村名 " + respawned.getShortLabel() + " 已在你附近重新召喚！",
+                        NamedTextColor.GREEN
+                ));
+            }
+        }
+    }
+
+    /**
+     * 恢復隨從當前暫停的任務；僅在隨從無任務時，才回退載入擁有者保留中的建築專案。
+     */
+    public void resumeTaskOrBuild(Player actor, BotInstance bot) {
+        if (bot == null) {
+            return;
+        }
+        BotTask current = bot.getCurrentTask();
+        if (current != null) {
+            if (!bot.isPaused()) {
+                if (actor != null) {
+                    actor.sendMessage(Component.text("目前任務已在進行中：" + bot.getStatusText(), NamedTextColor.YELLOW));
+                }
+                return;
+            }
+            if (current instanceof com.avery.avillager.actions.FillAction fill) {
+                fill.getJob().setPaused(false);
+            } else if (current instanceof com.avery.avillager.actions.MineAction mine) {
+                mine.getJob().setPaused(false);
+            }
+            bot.setPaused(false);
+            if (actor != null) {
+                actor.sendMessage(Component.text("已繼續目前任務：" + bot.getStatusText(), NamedTextColor.GREEN));
+            }
+            return;
+        }
+        BuildJob job = getBuildJob(bot.getOwnerUuid());
+        if (job != null && !job.isCompleted()) {
+            bot.setTask(new com.avery.avillager.actions.FillAction(config, adapter, this, job));
+            if (actor != null) {
+                actor.sendMessage(Component.text(
+                        "已繼續建築「" + job.getLabel() + "」（進度：" + job.formatProgress() + "）。",
+                        NamedTextColor.GREEN
+                ));
+            }
+        } else if (actor != null) {
+            actor.sendMessage(Component.text("目前沒有可繼續的任務或保留建築。", NamedTextColor.YELLOW));
+        }
+    }
+
     public boolean dismissBot(BotInstance bot) {
         if (bot == null) {
             return false;
         }
+        bot.setPendingRespawn(false);
         bot.setTask(null);
         LivingEntity entity = bot.getEntity();
         if (entity != null) {
@@ -1104,7 +1192,7 @@ public class BotManager {
         ItemStack[] live = getEffectiveInventory(bot);
         for (Player online : Bukkit.getOnlinePlayers()) {
             InventoryHolder holder = online.getOpenInventory().getTopInventory().getHolder();
-            if (holder instanceof BotInventoryGui invGui) {
+            if (holder instanceof BotInventoryGui invGui && !invGui.isInvalidated() && invGui.getOpenedMode() == mode) {
                 boolean sameBot = invGui.getBot().getBotId().equals(bot.getBotId());
                 boolean sameSharedPool = (mode == InventoryMode.SHARED)
                         && invGui.isShared()
@@ -1112,6 +1200,32 @@ public class BotManager {
                 if (sameBot || sameSharedPool) {
                     InventoryHelper.syncToOpenInventory(online.getOpenInventory().getTopInventory(), live);
                 }
+            }
+        }
+    }
+
+    /**
+     * 將開啟指定擁有者（或特定隨從）背包 GUI 的介面標記為失效並關閉，避免關閉時將舊畫面寫回造成物品複製或覆蓋。
+     */
+    public void invalidateAndCloseInventoryViews(UUID ownerUuid, BotInstance targetBot, String notice) {
+        if (ownerUuid == null) {
+            return;
+        }
+        for (Player online : Bukkit.getOnlinePlayers()) {
+            InventoryHolder holder = online.getOpenInventory().getTopInventory().getHolder();
+            if (!(holder instanceof BotInventoryGui invGui)) {
+                continue;
+            }
+            if (!invGui.getBot().getOwnerUuid().equals(ownerUuid)) {
+                continue;
+            }
+            if (targetBot != null && !invGui.getBot().getBotId().equals(targetBot.getBotId()) && !invGui.isShared()) {
+                continue;
+            }
+            invGui.invalidate();
+            online.closeInventory();
+            if (notice != null && !notice.isBlank()) {
+                online.sendMessage(Component.text(notice, NamedTextColor.YELLOW));
             }
         }
     }
@@ -1149,12 +1263,11 @@ public class BotManager {
             if (bot.getEntityUuid() != null) {
                 yaml.set(path + ".entity", bot.getEntityUuid().toString());
             }
+            if (bot.isPendingRespawn()) {
+                yaml.set(path + ".pending-respawn", true);
+            }
             yaml.set(path + ".mode", bot.getMode().name());
             yaml.set(path + ".inventory", Arrays.asList(bot.getInventoryContents()));
-            BuildJob job = bot.getBuildJob();
-            if (job != null && !job.isCompleted() && job.getWorldUuid() != null) {
-                serializeBuildJob(yaml, path + ".build-job", job);
-            }
         }
         Set<UUID> allOwners = new HashSet<>();
         allOwners.addAll(sharedInventoriesByOwner.keySet());
@@ -1232,6 +1345,7 @@ public class BotManager {
             return;
         }
         YamlConfiguration yaml = YamlConfiguration.loadConfiguration(dataFile);
+        Map<UUID, List<ConfigurationSection>> legacyBotJobsByOwner = new HashMap<>();
         ConfigurationSection section = yaml.getConfigurationSection("bots");
         if (section != null) {
             List<BotInstance> missingNumberBots = new ArrayList<>();
@@ -1254,6 +1368,10 @@ public class BotManager {
 
                     BotInstance bot = new BotInstance(botId, ownerUuid, number, nickname, entityUuid, mode, config.getInventorySize());
                     bot.setSkinName(skinName);
+                    if (section.getBoolean(key + ".pending-respawn", false)) {
+                        bot.setPendingRespawn(true);
+                        bot.setEntityUuid(null);
+                    }
                     List<?> rawInv = section.getList(key + ".inventory");
                     if (rawInv != null) {
                         ItemStack[] items = new ItemStack[config.getInventorySize()];
@@ -1265,13 +1383,10 @@ public class BotManager {
                         }
                         bot.setInventoryContents(items, config.getInventorySize());
                     }
+                    // 暫存舊版 bots.<id>.build-job，待載入 players.<owner>.build-projects 後再決定是否進行一次性遷移
                     ConfigurationSection jobSec = section.getConfigurationSection(key + ".build-job");
                     if (jobSec != null) {
-                        BuildJob restored = deserializeBuildJob(jobSec, null);
-                        if (restored != null) {
-                            bot.setBuildJob(restored);
-                            addBuildProject(ownerUuid, restored, !activeBuildProjectByOwner.containsKey(ownerUuid));
-                        }
+                        legacyBotJobsByOwner.computeIfAbsent(ownerUuid, k -> new ArrayList<>()).add(jobSec);
                     }
                     registerBot(bot);
                     if (hasNumber && usedNumbers.computeIfAbsent(ownerUuid, k -> new HashSet<>()).add(number)) {
@@ -1333,12 +1448,14 @@ public class BotManager {
                             }
                         }
                     }
-                    // 相容遷移舊版單一 build-job
-                    ConfigurationSection ownerJobSec = playersSection.getConfigurationSection(key + ".build-job");
-                    if (ownerJobSec != null) {
-                        BuildJob restored = deserializeBuildJob(ownerJobSec, null);
-                        if (restored != null) {
-                            addBuildProject(ownerUuid, restored, false);
+                    // 相容遷移舊版單一 build-job（僅在玩家尚無任何專案時遷移）
+                    if (getBuildProjects(ownerUuid).isEmpty()) {
+                        ConfigurationSection ownerJobSec = playersSection.getConfigurationSection(key + ".build-job");
+                        if (ownerJobSec != null) {
+                            BuildJob restored = deserializeBuildJob(ownerJobSec, null);
+                            if (restored != null) {
+                                addBuildProject(ownerUuid, restored, false);
+                            }
                         }
                     }
                     String activeProjStr = playersSection.getString(key + ".active-build-project");
@@ -1388,6 +1505,23 @@ public class BotManager {
                     }
                 } catch (IllegalArgumentException ex) {
                     plugin.getLogger().warning("跳過無效的玩家背包紀錄：" + key);
+                }
+            }
+        }
+        // 若遇舊版存檔且 players.<owner>.build-projects 沒有任何專案時，才從 bots.<id>.build-job 做一次性遷移
+        for (Map.Entry<UUID, List<ConfigurationSection>> entry : legacyBotJobsByOwner.entrySet()) {
+            UUID ownerUuid = entry.getKey();
+            if (!getBuildProjects(ownerUuid).isEmpty()) {
+                continue;
+            }
+            for (ConfigurationSection jobSec : entry.getValue()) {
+                BuildJob restored = deserializeBuildJob(jobSec, null);
+                if (restored != null) {
+                    addBuildProject(ownerUuid, restored, !activeBuildProjectByOwner.containsKey(ownerUuid));
+                    for (BotInstance b : getBotsByOwner(ownerUuid)) {
+                        b.setBuildJob(restored);
+                    }
+                    break;
                 }
             }
         }
@@ -1505,7 +1639,10 @@ public class BotManager {
 
     private void registerBot(BotInstance bot) {
         botsById.put(bot.getBotId(), bot);
-        botsByOwner.computeIfAbsent(bot.getOwnerUuid(), k -> new ArrayList<>()).add(bot.getBotId());
+        List<UUID> list = botsByOwner.computeIfAbsent(bot.getOwnerUuid(), k -> new ArrayList<>());
+        if (!list.contains(bot.getBotId())) {
+            list.add(bot.getBotId());
+        }
     }
 
     private void unregisterBot(BotInstance bot) {
