@@ -49,6 +49,45 @@ public class GuiListener implements Listener {
     @EventHandler
     public void onInventoryClick(InventoryClickEvent event) {
         InventoryHolder holder = event.getInventory().getHolder();
+        if (holder instanceof BotInventoryGui invGui) {
+            int rawSlot = event.getRawSlot();
+            if (rawSlot >= invGui.getStorageSize() && rawSlot < invGui.getInventory().getSize()) {
+                event.setCancelled(true);
+                if (event.getWhoClicked() instanceof Player player) {
+                    if (!botManager.canAccess(player, invGui.getBot())) {
+                        invGui.invalidate();
+                        player.closeInventory();
+                        player.sendMessage(Component.text("你沒有權限操作這隻隨從的背包。", NamedTextColor.RED));
+                        return;
+                    }
+                    int delta = (rawSlot == invGui.getPrevSlot()) ? -1
+                            : (rawSlot == invGui.getNextSlot()) ? 1 : 0;
+                    if (delta != 0 && invGui.getOpenedMode() == InventoryMode.INDEPENDENT) {
+                        saveInventoryGuiContents(invGui, event.getInventory());
+                        invGui.invalidate();
+                        BotInventoryGui.switchPage(player, invGui, botManager, delta);
+                    }
+                }
+                return;
+            }
+            // 防止 Shift-Click 將物品塞入底部導覽列
+            if (event.isShiftClick() && rawSlot >= invGui.getInventory().getSize()) {
+                event.setCancelled(true);
+                if (event.getWhoClicked() instanceof Player player) {
+                    org.bukkit.inventory.ItemStack current = event.getCurrentItem();
+                    if (current != null && !current.getType().isAir()) {
+                        org.bukkit.inventory.ItemStack[] storage = InventoryHelper.extractStorageContents(
+                                event.getInventory(), invGui.getStorageSize()
+                        );
+                        org.bukkit.inventory.ItemStack leftover = InventoryHelper.addItem(storage, current);
+                        InventoryHelper.syncToOpenInventory(event.getInventory(), storage, invGui.getStorageSize());
+                        event.setCurrentItem(leftover);
+                        saveInventoryGuiContents(invGui, event.getInventory());
+                    }
+                }
+            }
+            return;
+        }
         if (!(holder instanceof ControlGui)
                 && !(holder instanceof BuildManagerGui)
                 && !(holder instanceof BuildProjectsGui)
@@ -146,8 +185,8 @@ public class GuiListener implements Listener {
                     return;
                 }
                 String shortLabel = bot.getShortLabel();
-                botManager.dismissBot(bot);
-                player.sendMessage(Component.text("已收回聰明的村名 " + shortLabel + "。", NamedTextColor.GRAY));
+                BotManager.DismissResult result = botManager.dismissBotWithReturn(bot, player.getLocation());
+                player.sendMessage(Component.text(formatDismissMessage("已收回聰明的村名 " + shortLabel + "。", result.items()), NamedTextColor.GRAY));
                 player.closeInventory();
             }
             case ControlGui.SLOT_PROMPT -> {
@@ -576,6 +615,28 @@ public class GuiListener implements Listener {
         }
     }
 
+    private void saveInventoryGuiContents(BotInventoryGui invGui, org.bukkit.inventory.Inventory inventory) {
+        org.bukkit.inventory.ItemStack[] contents = InventoryHelper.extractStorageContents(inventory, invGui.getStorageSize());
+        BotInstance bot = invGui.getBot();
+        if (invGui.isShared()) {
+            botManager.commitSharedInventory(bot.getOwnerUuid(), contents);
+        } else {
+            botManager.commitEffectiveInventory(bot, contents, invGui.getOpenedMode());
+        }
+    }
+
+    private static String formatDismissMessage(String base, BotManager.ReturnResult items) {
+        if (items == null || !items.hasItems()) {
+            return base;
+        }
+        StringBuilder sb = new StringBuilder(base).append(" 已歸還 ").append(items.returnedStacks()).append(" 組物品");
+        if (items.droppedStacks() > 0) {
+            sb.append("（").append(items.droppedStacks()).append(" 組因背包已滿掉落在腳邊）");
+        }
+        sb.append("。");
+        return sb.toString();
+    }
+
     @EventHandler
     public void onInventoryClose(InventoryCloseEvent event) {
         InventoryHolder holder = event.getInventory().getHolder();
@@ -583,8 +644,7 @@ public class GuiListener implements Listener {
             if (invGui.isInvalidated()) {
                 return;
             }
-            BotInstance bot = invGui.getBot();
-            botManager.commitEffectiveInventory(bot, event.getInventory().getContents(), invGui.getOpenedMode());
+            saveInventoryGuiContents(invGui, event.getInventory());
             botManager.saveAll();
         }
     }

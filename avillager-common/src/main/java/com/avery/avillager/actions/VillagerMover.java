@@ -5,6 +5,7 @@ import com.avery.avillager.compat.CoreProtectBridge;
 import com.avery.avillager.compat.RegionProtectionBridge;
 import com.avery.avillager.core.BotInstance;
 import com.avery.avillager.core.BotManager;
+import com.avery.avillager.core.BuildJob;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -676,11 +677,35 @@ public final class VillagerMover {
         };
     }
 
+    /**
+     * 判斷某項候選墊腳材質是否可安全消耗：
+     * - 若不是進行中建築的建材（{@code requiredForBuild <= 0}），只要背包有就可以用。
+     * - 若同時也是建築建材，必須持有量大於剩餘需求量（有多餘的）才能拿來墊腳。
+     */
+    static boolean canUseAsScaffold(int availableCount, int requiredForBuild) {
+        if (availableCount <= 0) {
+            return false;
+        }
+        return availableCount > Math.max(0, requiredForBuild);
+    }
+
     private boolean hasAnyScaffoldMaterial(BotInstance bot, BotManager botManager) {
         if (botManager == null || bot == null) {
             return false;
         }
-        return botManager.hasAnyMaterialInPeers(bot, PREFERRED_SCAFFOLDS);
+        ItemStack[] snapshot = botManager.getCombinedInventorySnapshot(bot.getOwnerUuid(), bot);
+        BuildJob activeJob = botManager.getBuildJob(bot.getOwnerUuid());
+        java.util.Map<Material, Integer> required = (activeJob != null && !activeJob.isCompleted())
+                ? activeJob.getRemainingRequiredMaterials()
+                : java.util.Collections.emptyMap();
+        for (Material candidate : PREFERRED_SCAFFOLDS) {
+            int available = com.avery.avillager.core.InventoryHelper.countMaterial(snapshot, candidate);
+            int needed = required.getOrDefault(candidate, 0);
+            if (canUseAsScaffold(available, needed)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static double square(double v) {
@@ -723,7 +748,17 @@ public final class VillagerMover {
         if (bot.getMode() == BotMode.CREATIVE) {
             chosen = Material.DIRT;
         } else {
+            ItemStack[] snapshot = botManager.getCombinedInventorySnapshot(bot.getOwnerUuid(), bot);
+            BuildJob activeJob = botManager.getBuildJob(bot.getOwnerUuid());
+            java.util.Map<Material, Integer> required = (activeJob != null && !activeJob.isCompleted())
+                    ? activeJob.getRemainingRequiredMaterials()
+                    : java.util.Collections.emptyMap();
             for (Material candidate : PREFERRED_SCAFFOLDS) {
+                int available = com.avery.avillager.core.InventoryHelper.countMaterial(snapshot, candidate);
+                int needed = required.getOrDefault(candidate, 0);
+                if (!canUseAsScaffold(available, needed)) {
+                    continue;
+                }
                 if (botManager.consumeMaterialFromBot(bot, candidate)) {
                     chosen = candidate;
                     consumed = true;

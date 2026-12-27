@@ -178,11 +178,37 @@ public final class InventoryHelper {
         if (openInventory == null || contents == null) {
             return;
         }
-        int limit = Math.min(openInventory.getSize(), contents.length);
+        syncToOpenInventory(openInventory, contents, openInventory.getSize());
+    }
+
+    /**
+     * 將背包陣列同步寫入指定的開啟中 Bukkit Inventory，最多寫入前 {@code maxSlots} 格（保留底部導覽列）。
+     */
+    public static void syncToOpenInventory(Inventory openInventory, ItemStack[] contents, int maxSlots) {
+        if (openInventory == null || contents == null || maxSlots <= 0) {
+            return;
+        }
+        int limit = Math.min(Math.min(openInventory.getSize(), contents.length), maxSlots);
         for (int i = 0; i < limit; i++) {
             ItemStack item = contents[i];
             openInventory.setItem(i, (item == null || item.getAmount() <= 0) ? null : item.clone());
         }
+    }
+
+    /**
+     * 從 GUI Inventory 擷取前 {@code storageSize} 格的實際物品內容（排除底部導覽列）。
+     */
+    public static ItemStack[] extractStorageContents(Inventory inventory, int storageSize) {
+        ItemStack[] result = new ItemStack[Math.max(0, storageSize)];
+        if (inventory == null || storageSize <= 0) {
+            return result;
+        }
+        int limit = Math.min(inventory.getSize(), storageSize);
+        for (int i = 0; i < limit; i++) {
+            ItemStack item = inventory.getItem(i);
+            result[i] = (item == null || item.getType().isAir() || item.getAmount() <= 0) ? null : item.clone();
+        }
+        return result;
     }
 
     /**

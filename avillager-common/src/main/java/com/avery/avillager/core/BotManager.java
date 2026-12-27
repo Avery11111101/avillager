@@ -64,6 +64,18 @@ public class BotManager {
 
     public record DispatchResult(int newlySummoned, int joinedExisting, int totalWorkers, boolean hitLimit) {
     }
+
+    public record ReturnResult(int returnedStacks, int droppedStacks) {
+        public boolean hasItems() {
+            return returnedStacks > 0 || droppedStacks > 0;
+        }
+    }
+
+    public record DismissResult(boolean dismissed, ReturnResult items) {
+    }
+
+    public record DismissAllResult(int count, ReturnResult items) {
+    }
     private int tickCounter = 0;
     private boolean dirty = false;
 
@@ -899,6 +911,18 @@ public class BotManager {
     }
 
     /**
+     * 將共用背包（或獨立模式下的共用物資空間）內容寫回並同步開啟中的共用介面。
+     */
+    public void commitSharedInventory(UUID ownerUuid, ItemStack[] contents) {
+        if (ownerUuid == null) {
+            return;
+        }
+        ItemStack[] normalized = normalizeArray(contents, config.getInventorySize());
+        sharedInventoriesByOwner.put(ownerUuid, normalized);
+        syncOpenSharedInventoryViews(ownerUuid);
+    }
+
+    /**
      * 依指定 {@link InventoryMode} 寫回背包內容，避免關閉舊 GUI 時跨模式覆蓋或因 54 > 36 造成崩潰。
      */
     public void commitEffectiveInventory(BotInstance bot, ItemStack[] contents, InventoryMode mode) {
@@ -1176,9 +1200,56 @@ public class BotManager {
     }
 
     public boolean dismissBot(BotInstance bot) {
+        return dismissBotWithReturn(bot, null).dismissed();
+    }
+
+    /**
+     * 收回單隻隨從，並依背包模式清空與歸還物資給擁有者（背包已滿則掉落於地上）。
+     * - INDEPENDENT：歸還該隨從獨立背包；若為最後一隻，一併歸還共用物資空間。
+     * - SHARED：若為最後一隻，歸還共用背包池。
+     * - PLAYER：不更動玩家本體背包。
+     */
+    public DismissResult dismissBotWithReturn(BotInstance bot, Location fallbackLoc) {
         if (bot == null) {
-            return false;
+            return new DismissResult(false, new ReturnResult(0, 0));
         }
+        UUID ownerUuid = bot.getOwnerUuid();
+        InventoryMode mode = getEffectiveInventoryMode(ownerUuid);
+        boolean isLastBot = (getBotsByOwner(ownerUuid).size() <= 1);
+        Location dropFallback = fallbackLoc;
+        if (dropFallback == null && bot.getEntity() != null) {
+            dropFallback = bot.getEntity().getLocation();
+        }
+
+        // 先使已開啟的背包介面失效並關閉，防止關閉事件將舊畫面寫回
+        invalidateAndCloseInventoryViews(ownerUuid, (isLastBot ? null : bot), null);
+
+        int returned = 0;
+        int dropped = 0;
+        if (mode == InventoryMode.INDEPENDENT) {
+            ReturnResult r = returnAndClearInventory(ownerUuid, dropFallback, bot.getInventoryContents());
+            returned += r.returnedStacks();
+            dropped += r.droppedStacks();
+            bot.setInventoryContents(new ItemStack[config.getInventorySize()], config.getInventorySize());
+            if (isLastBot) {
+                ItemStack[] shared = sharedInventoriesByOwner.get(ownerUuid);
+                if (shared != null) {
+                    ReturnResult sr = returnAndClearInventory(ownerUuid, dropFallback, shared);
+                    returned += sr.returnedStacks();
+                    dropped += sr.droppedStacks();
+                    sharedInventoriesByOwner.remove(ownerUuid);
+                }
+            }
+        } else if (mode == InventoryMode.SHARED && isLastBot) {
+            ItemStack[] shared = sharedInventoriesByOwner.get(ownerUuid);
+            if (shared != null) {
+                ReturnResult sr = returnAndClearInventory(ownerUuid, dropFallback, shared);
+                returned += sr.returnedStacks();
+                dropped += sr.droppedStacks();
+                sharedInventoriesByOwner.remove(ownerUuid);
+            }
+        }
+
         bot.setPendingRespawn(false);
         bot.setTask(null);
         LivingEntity entity = bot.getEntity();
@@ -1187,7 +1258,93 @@ public class BotManager {
         }
         unregisterBot(bot);
         saveAll();
-        return true;
+        return new DismissResult(true, new ReturnResult(returned, dropped));
+    }
+
+    /**
+     * 收回指定擁有者名下所有隨從，並清空歸還全部獨立背包與共用物資空間（背包滿則掉落）。
+     */
+    public DismissAllResult dismissAllBots(UUID ownerUuid, Location fallbackLoc) {
+        if (ownerUuid == null) {
+            return new DismissAllResult(0, new ReturnResult(0, 0));
+        }
+        List<BotInstance> all = new ArrayList<>(getBotsByOwner(ownerUuid));
+        invalidateAndCloseInventoryViews(ownerUuid, null, null);
+
+        InventoryMode mode = getEffectiveInventoryMode(ownerUuid);
+        int returned = 0;
+        int dropped = 0;
+
+        for (BotInstance b : all) {
+            Location dropLoc = fallbackLoc != null ? fallbackLoc : (b.getEntity() != null ? b.getEntity().getLocation() : null);
+            if (mode == InventoryMode.INDEPENDENT) {
+                ReturnResult r = returnAndClearInventory(ownerUuid, dropLoc, b.getInventoryContents());
+                returned += r.returnedStacks();
+                dropped += r.droppedStacks();
+                b.setInventoryContents(new ItemStack[config.getInventorySize()], config.getInventorySize());
+            }
+            b.setPendingRespawn(false);
+            b.setTask(null);
+            LivingEntity entity = b.getEntity();
+            if (entity != null) {
+                entity.remove();
+            }
+            unregisterBot(b);
+        }
+
+        if (mode == InventoryMode.SHARED || mode == InventoryMode.INDEPENDENT) {
+            ItemStack[] shared = sharedInventoriesByOwner.get(ownerUuid);
+            if (shared != null) {
+                ReturnResult sr = returnAndClearInventory(ownerUuid, fallbackLoc, shared);
+                returned += sr.returnedStacks();
+                dropped += sr.droppedStacks();
+                sharedInventoriesByOwner.remove(ownerUuid);
+            }
+        }
+
+        saveAll();
+        return new DismissAllResult(all.size(), new ReturnResult(returned, dropped));
+    }
+
+    private ReturnResult returnAndClearInventory(UUID ownerUuid, Location fallbackLoc, ItemStack[] items) {
+        if (items == null) {
+            return new ReturnResult(0, 0);
+        }
+        Player owner = Bukkit.getPlayer(ownerUuid);
+        boolean ownerOnline = (owner != null && owner.isOnline());
+        int returned = 0;
+        int dropped = 0;
+        for (int i = 0; i < items.length; i++) {
+            ItemStack item = items[i];
+            if (item == null || item.getType().isAir() || item.getAmount() <= 0) {
+                continue;
+            }
+            ItemStack clone = item.clone();
+            items[i] = null;
+            if (ownerOnline) {
+                Map<Integer, ItemStack> leftover = owner.getInventory().addItem(clone);
+                if (leftover.isEmpty()) {
+                    returned++;
+                } else {
+                    if (leftover.size() == 1 && leftover.values().iterator().next().getAmount() == clone.getAmount()) {
+                        // 完全放不下
+                    } else {
+                        returned++;
+                    }
+                    Location dropLoc = owner.getLocation();
+                    for (ItemStack rem : leftover.values()) {
+                        if (rem != null && !rem.getType().isAir() && rem.getAmount() > 0) {
+                            dropLoc.getWorld().dropItemNaturally(dropLoc, rem);
+                            dropped++;
+                        }
+                    }
+                }
+            } else if (fallbackLoc != null && fallbackLoc.getWorld() != null) {
+                fallbackLoc.getWorld().dropItemNaturally(fallbackLoc, clone);
+                dropped++;
+            }
+        }
+        return new ReturnResult(returned, dropped);
     }
 
     public void removeBotRecord(BotInstance bot) {
@@ -1284,13 +1441,43 @@ public class BotManager {
         for (Player online : Bukkit.getOnlinePlayers()) {
             InventoryHolder holder = online.getOpenInventory().getTopInventory().getHolder();
             if (holder instanceof BotInventoryGui invGui && !invGui.isInvalidated() && invGui.getOpenedMode() == mode) {
-                boolean sameBot = invGui.getBot().getBotId().equals(bot.getBotId());
-                boolean sameSharedPool = (mode == InventoryMode.SHARED)
-                        && invGui.isShared()
-                        && invGui.getBot().getOwnerUuid().equals(bot.getOwnerUuid());
-                if (sameBot || sameSharedPool) {
-                    InventoryHelper.syncToOpenInventory(online.getOpenInventory().getTopInventory(), live);
+                if (invGui.isShared()) {
+                    continue;
                 }
+                boolean sameBot = invGui.getBot().getBotId().equals(bot.getBotId());
+                if (sameBot) {
+                    InventoryHelper.syncToOpenInventory(
+                            online.getOpenInventory().getTopInventory(),
+                            live,
+                            invGui.getStorageSize()
+                    );
+                }
+            }
+        }
+        if (mode == InventoryMode.SHARED) {
+            syncOpenSharedInventoryViews(bot.getOwnerUuid());
+        }
+    }
+
+    /**
+     * 同步所有正開啟指定擁有者「共用背包池／共用物資空間」的 GUI 介面。
+     */
+    public void syncOpenSharedInventoryViews(UUID ownerUuid) {
+        if (ownerUuid == null) {
+            return;
+        }
+        ItemStack[] shared = getSharedInventory(ownerUuid);
+        for (Player online : Bukkit.getOnlinePlayers()) {
+            InventoryHolder holder = online.getOpenInventory().getTopInventory().getHolder();
+            if (holder instanceof BotInventoryGui invGui
+                    && !invGui.isInvalidated()
+                    && invGui.isShared()
+                    && invGui.getBot().getOwnerUuid().equals(ownerUuid)) {
+                InventoryHelper.syncToOpenInventory(
+                        online.getOpenInventory().getTopInventory(),
+                        shared,
+                        invGui.getStorageSize()
+                );
             }
         }
     }

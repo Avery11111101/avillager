@@ -409,11 +409,16 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
             }
             case "dismiss" -> {
                 if (args.length >= 2 && args[1].equalsIgnoreCase("all")) {
-                    List<BotInstance> all = new ArrayList<>(botManager.getBotsByOwner(player.getUniqueId()));
-                    for (BotInstance b : all) {
-                        botManager.dismissBot(b);
+                    BotManager.DismissAllResult result = botManager.dismissAllBots(player.getUniqueId(), player.getLocation());
+                    String msg = "已收回你的全部聰明村民（共 " + result.count() + " 隻）。";
+                    if (result.items().hasItems()) {
+                        msg += " 已歸還 " + result.items().returnedStacks() + " 組物品";
+                        if (result.items().droppedStacks() > 0) {
+                            msg += "（" + result.items().droppedStacks() + " 組因背包已滿掉落在腳邊）";
+                        }
+                        msg += "。";
                     }
-                    player.sendMessage(Component.text("已收回你的全部聰明村民（共 " + all.size() + " 隻）。", NamedTextColor.GRAY));
+                    player.sendMessage(Component.text(msg, NamedTextColor.GRAY));
                     return true;
                 }
                 BotInstance bot = (args.length >= 2)
@@ -426,8 +431,16 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                     return true;
                 }
                 String shortLabel = bot.getShortLabel();
-                botManager.dismissBot(bot);
-                player.sendMessage(Component.text("已收回聰明的村名 " + shortLabel + "。", NamedTextColor.GRAY));
+                BotManager.DismissResult result = botManager.dismissBotWithReturn(bot, player.getLocation());
+                String msg = "已收回聰明的村名 " + shortLabel + "。";
+                if (result.items().hasItems()) {
+                    msg += " 已歸還 " + result.items().returnedStacks() + " 組物品";
+                    if (result.items().droppedStacks() > 0) {
+                        msg += "（" + result.items().droppedStacks() + " 組因背包已滿掉落在腳邊）";
+                    }
+                    msg += "。";
+                }
+                player.sendMessage(Component.text(msg, NamedTextColor.GRAY));
             }
             case "mode" -> {
                 if (!player.hasPermission(BotManager.ADMIN_PERMISSION)) {

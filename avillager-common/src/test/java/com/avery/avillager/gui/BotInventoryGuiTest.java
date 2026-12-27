@@ -46,4 +46,15 @@ class BotInventoryGuiTest {
         gui.invalidate();
         assertTrue(gui.isInvalidated());
     }
+
+    @Test
+    void navBarSlotsSitBelowStorageArea() {
+        BotInstance bot = new BotInstance(UUID.randomUUID(), UUID.randomUUID(), null, BotMode.SURVIVAL, 27);
+        BotInventoryGui gui = new BotInventoryGui(bot, false, InventoryMode.INDEPENDENT, dummyInventory());
+
+        assertEquals(27, gui.getStorageSize());
+        assertEquals(27, gui.getPrevSlot());
+        assertEquals(31, gui.getInfoSlot());
+        assertEquals(35, gui.getNextSlot());
+    }
 }

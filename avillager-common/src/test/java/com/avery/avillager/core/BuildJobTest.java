@@ -200,4 +200,28 @@ class BuildJobTest {
         assertTrue(job.relocateOrigin(50, 70, 80));
         assertEquals("(50, 70, 80)", job.formatOrigin());
     }
+
+    @Test
+    void getRemainingRequiredMaterialsTracksUnresolvedBlocks() {
+        BuildJob job = new BuildJob(
+                UUID.randomUUID(),
+                List.of(
+                        new HouseBlueprint.PlannedBlock(0, 64, 0, Material.OAK_PLANKS),
+                        new HouseBlueprint.PlannedBlock(1, 64, 0, Material.OAK_PLANKS),
+                        new HouseBlueprint.PlannedBlock(2, 64, 0, Material.DIRT)
+                ),
+                "需求統計測試"
+        );
+        var initial = job.getRemainingRequiredMaterials();
+        assertEquals(2, initial.get(Material.OAK_PLANKS));
+        assertEquals(1, initial.get(Material.DIRT));
+
+        job.markIndexResolved(0);
+        var afterOne = job.getRemainingRequiredMaterials();
+        assertEquals(1, afterOne.get(Material.OAK_PLANKS));
+        assertEquals(1, afterOne.get(Material.DIRT));
+
+        job.markCompleted();
+        assertTrue(job.getRemainingRequiredMaterials().isEmpty());
+    }
 }

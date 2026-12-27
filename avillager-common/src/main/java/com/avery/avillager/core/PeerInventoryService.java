@@ -76,7 +76,7 @@ public class PeerInventoryService {
 
     /**
      * 合併同一擁有者所有可用隨從背包快照（供建築缺料統計使用）。
-     * 在 {@link InventoryMode#INDEPENDENT} 模式下會加總全部隨從的獨立背包。
+     * 在 {@link InventoryMode#INDEPENDENT} 模式下會加總共用物資空間與全部隨從的獨立背包。
      */
     public ItemStack[] getCombinedInventorySnapshot(BotManager botManager, UUID ownerUuid, BotInstance preferredBot) {
         InventoryMode mode = botManager.getEffectiveInventoryMode(ownerUuid);
@@ -87,14 +87,11 @@ public class PeerInventoryService {
             return botManager.getSharedInventory(ownerUuid);
         }
 
+        ItemStack[] sharedPool = botManager.getSharedInventory(ownerUuid);
         List<BotInstance> peers = (preferredBot != null)
                 ? getPeerBotsOrdered(botManager, preferredBot)
                 : botManager.getBotsByOwner(ownerUuid);
-        if (peers.isEmpty()) {
-            return new ItemStack[0];
-        }
-
-        int totalSize = 0;
+        int totalSize = (sharedPool != null) ? sharedPool.length : 0;
         for (BotInstance peer : peers) {
             ItemStack[] contents = peer.getInventoryContents();
             if (contents != null) {
@@ -103,6 +100,10 @@ public class PeerInventoryService {
         }
         ItemStack[] combined = new ItemStack[totalSize];
         int offset = 0;
+        if (sharedPool != null) {
+            System.arraycopy(sharedPool, 0, combined, offset, sharedPool.length);
+            offset += sharedPool.length;
+        }
         for (BotInstance peer : peers) {
             ItemStack[] contents = peer.getInventoryContents();
             if (contents == null) {
@@ -115,7 +116,7 @@ public class PeerInventoryService {
     }
 
     /**
-     * 檢查自己或同擁有者其他隨從的背包內是否持有任一指定材質（略過正被他人鎖定的格位）。
+     * 檢查自己、共用物資空間或同擁有者其他隨從的背包內是否持有任一指定材質（略過正被他人鎖定的格位）。
      */
     public boolean hasAnyMaterial(BotManager botManager, BotInstance requester, Collection<Material> materials) {
         if (requester == null || materials == null || materials.isEmpty()) {
@@ -127,7 +128,20 @@ public class PeerInventoryService {
             ItemStack[] inv = botManager.getEffectiveInventory(requester);
             return containsUnlockedMaterial(inv, lockOwnerId, requester.getBotId(), materials);
         }
+        // 1. 優先檢查自己的獨立背包
+        if (containsUnlockedMaterial(requester.getInventoryContents(), requester.getBotId(), requester.getBotId(), materials)) {
+            return true;
+        }
+        // 2. 檢查共用物資空間
+        UUID ownerUuid = requester.getOwnerUuid();
+        if (containsUnlockedMaterial(botManager.getSharedInventory(ownerUuid), ownerUuid, requester.getBotId(), materials)) {
+            return true;
+        }
+        // 3. 檢查其他隨從的獨立背包
         for (BotInstance peer : getPeerBotsOrdered(botManager, requester)) {
+            if (peer.getBotId().equals(requester.getBotId())) {
+                continue;
+            }
             if (containsUnlockedMaterial(peer.getInventoryContents(), peer.getBotId(), requester.getBotId(), materials)) {
                 return true;
             }
@@ -180,7 +194,37 @@ public class PeerInventoryService {
             return ok;
         }
 
+        // 1. 優先搜尋自己的獨立背包
+        ItemStack[] ownInv = requester.getInventoryContents();
+        if (InventoryHelper.consumeOne(
+                ownInv,
+                material,
+                slot -> lockManager.isLockedByOther(requester.getBotId(), slot, requester.getBotId())
+        )) {
+            requester.setInventoryContents(ownInv, botManager.getConfig().getInventorySize());
+            botManager.syncOpenInventoryViews(requester);
+            botManager.markDirty();
+            return true;
+        }
+
+        // 2. 搜尋共用物資空間
+        UUID ownerUuid = requester.getOwnerUuid();
+        ItemStack[] sharedInv = botManager.getSharedInventory(ownerUuid);
+        if (InventoryHelper.consumeOne(
+                sharedInv,
+                material,
+                slot -> lockManager.isLockedByOther(ownerUuid, slot, requester.getBotId())
+        )) {
+            botManager.commitSharedInventory(ownerUuid, sharedInv);
+            botManager.markDirty();
+            return true;
+        }
+
+        // 3. 依序搜尋同擁有者其他隨從的獨立背包
         for (BotInstance source : getPeerBotsOrdered(botManager, requester)) {
+            if (source.getBotId().equals(requester.getBotId())) {
+                continue;
+            }
             ItemStack[] inv = source.getInventoryContents();
             boolean ok = InventoryHelper.consumeOne(
                     inv,
@@ -229,7 +273,42 @@ public class PeerInventoryService {
         }
 
         boolean skippedLow = false;
+        // 1. 優先搜尋自己的獨立背包
+        ToolSelector.SelectedTool ownTool = ToolSelector.selectBestTool(
+                requester.getInventoryContents(),
+                block,
+                adapter,
+                minDurabilityReserve,
+                slot -> lockManager.isLockedByOther(requester.getBotId(), slot, requester.getBotId())
+        );
+        if (ownTool.skippedLowDurability()) {
+            skippedLow = true;
+        }
+        if (ownTool.hasTool() && lockManager.tryAcquire(requester.getBotId(), ownTool.slot(), requester.getBotId(), "MINE")) {
+            return new LockedToolRef(requester.getBotId(), requester, ownTool.slot(), ownTool.item(), ownTool.destroySpeed(), skippedLow);
+        }
+
+        // 2. 搜尋共用物資空間
+        UUID ownerUuid = requester.getOwnerUuid();
+        ToolSelector.SelectedTool sharedTool = ToolSelector.selectBestTool(
+                botManager.getSharedInventory(ownerUuid),
+                block,
+                adapter,
+                minDurabilityReserve,
+                slot -> lockManager.isLockedByOther(ownerUuid, slot, requester.getBotId())
+        );
+        if (sharedTool.skippedLowDurability()) {
+            skippedLow = true;
+        }
+        if (sharedTool.hasTool() && lockManager.tryAcquire(ownerUuid, sharedTool.slot(), requester.getBotId(), "MINE")) {
+            return new LockedToolRef(ownerUuid, requester, sharedTool.slot(), sharedTool.item(), sharedTool.destroySpeed(), skippedLow);
+        }
+
+        // 3. 依序搜尋其他隨從的獨立背包
         for (BotInstance source : getPeerBotsOrdered(botManager, requester)) {
+            if (source.getBotId().equals(requester.getBotId())) {
+                continue;
+            }
             ItemStack[] inv = source.getInventoryContents();
             ToolSelector.SelectedTool selected = ToolSelector.selectBestTool(
                     inv,
@@ -284,7 +363,50 @@ public class PeerInventoryService {
         }
 
         boolean skippedLow = false;
+        // 1. 優先搜尋自己的獨立背包
+        WeaponSelector.SelectedWeapon ownWeapon = WeaponSelector.selectBestWeapon(
+                requester.getInventoryContents(),
+                target,
+                minDurabilityReserve,
+                ignoreDurabilityReserve,
+                slot -> lockManager.isLockedByOther(requester.getBotId(), slot, requester.getBotId())
+        );
+        if (ownWeapon.skippedLowDurability()) {
+            skippedLow = true;
+        }
+        if (ownWeapon.hasWeapon() && lockManager.tryAcquire(requester.getBotId(), ownWeapon.slot(), requester.getBotId(), "GUARD")) {
+            return new LockedWeaponRef(
+                    requester.getBotId(), requester, ownWeapon.slot(), ownWeapon.item(),
+                    ownWeapon.damage(), ownWeapon.fireAspectLevel(), ownWeapon.knockbackLevel(),
+                    skippedLow
+            );
+        }
+
+        // 2. 搜尋共用物資空間
+        UUID ownerUuid = requester.getOwnerUuid();
+        WeaponSelector.SelectedWeapon sharedWeapon = WeaponSelector.selectBestWeapon(
+                botManager.getSharedInventory(ownerUuid),
+                target,
+                minDurabilityReserve,
+                ignoreDurabilityReserve,
+                slot -> lockManager.isLockedByOther(ownerUuid, slot, requester.getBotId())
+        );
+        if (sharedWeapon.skippedLowDurability()) {
+            skippedLow = true;
+        }
+        if (sharedWeapon.hasWeapon() && lockManager.tryAcquire(ownerUuid, sharedWeapon.slot(), requester.getBotId(), "GUARD")) {
+            return new LockedWeaponRef(
+                    ownerUuid, requester, sharedWeapon.slot(), sharedWeapon.item(),
+                    sharedWeapon.damage(), sharedWeapon.fireAspectLevel(), sharedWeapon.knockbackLevel(),
+                    skippedLow
+            );
+        }
+
+        // 3. 依序搜尋其他隨從的獨立背包
         for (BotInstance source : getPeerBotsOrdered(botManager, requester)) {
+            if (source.getBotId().equals(requester.getBotId())) {
+                continue;
+            }
             ItemStack[] inv = source.getInventoryContents();
             WeaponSelector.SelectedWeapon selected = WeaponSelector.selectBestWeapon(
                     inv,
@@ -325,9 +447,14 @@ public class PeerInventoryService {
             return false;
         }
         InventoryMode mode = botManager.getEffectiveInventoryMode(sourceBot.getOwnerUuid());
-        ItemStack[] liveInv = (mode == InventoryMode.INDEPENDENT)
-                ? sourceBot.getInventoryContents()
-                : botManager.getEffectiveInventory(sourceBot);
+        boolean fromSharedPoolInIndependent = (mode == InventoryMode.INDEPENDENT)
+                && lockOwnerId != null
+                && lockOwnerId.equals(sourceBot.getOwnerUuid());
+        ItemStack[] liveInv = fromSharedPoolInIndependent
+                ? botManager.getSharedInventory(sourceBot.getOwnerUuid())
+                : (mode == InventoryMode.INDEPENDENT)
+                        ? sourceBot.getInventoryContents()
+                        : botManager.getEffectiveInventory(sourceBot);
         if (liveInv == null || slot >= liveInv.length) {
             lockManager.release(lockOwnerId, slot, borrowerBot.getBotId());
             return false;
@@ -341,7 +468,9 @@ public class PeerInventoryService {
 
         boolean damaged = ToolSelector.applyDurabilityDamage(liveInv, targetSlot, random);
         if (damaged) {
-            if (mode == InventoryMode.INDEPENDENT) {
+            if (fromSharedPoolInIndependent) {
+                botManager.commitSharedInventory(sourceBot.getOwnerUuid(), liveInv);
+            } else if (mode == InventoryMode.INDEPENDENT) {
                 sourceBot.setInventoryContents(liveInv, botManager.getConfig().getInventorySize());
                 botManager.syncOpenInventoryViews(sourceBot);
             } else {
