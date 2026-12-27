@@ -1,10 +1,13 @@
 package com.avery.avillager.updater;
 
+import com.avery.avillager.core.PluginConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -63,7 +66,8 @@ class GitHubUpdaterTest {
                   {
                     "name": "avillager-0.1.0-mc26.3.jar",
                     "browser_download_url": "https://example.com/rel-26.3.jar",
-                    "size": 1200
+                    "size": 1200,
+                    "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
                   },
                   {
                     "name": "avillager-0.1.0-mc26.4.jar",
@@ -139,5 +143,34 @@ class GitHubUpdaterTest {
         assertTrue(store.cleanupPendingOldJar(newJar));
         assertFalse(Files.exists(oldJar));
         assertTrue(store.getPendingDeleteJar().isBlank());
+    }
+
+    @Test
+    void parsesDigestAndValidatesAllowedGitHubHosts(@TempDir Path tempDir) throws Exception {
+        UpdateInfo info = GitHubReleaseParser.findLatestMatching(SAMPLE_RELEASES_JSON, "26.3", UpdateChannel.RELEASE);
+        assertNotNull(info);
+        assertEquals("sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", info.digest());
+
+        assertTrue(GitHubUpdater.isAllowedDownloadUrl("https://github.com/Avery/repo/releases/download/v1.0/a.jar"));
+        assertTrue(GitHubUpdater.isAllowedDownloadUrl("https://objects.githubusercontent.com/github-production-release-asset/a.jar"));
+        assertTrue(GitHubUpdater.isAllowedDownloadUrl("https://release-assets.githubusercontent.com/a.jar"));
+        assertFalse(GitHubUpdater.isAllowedDownloadUrl("http://github.com/a.jar"));
+        assertFalse(GitHubUpdater.isAllowedDownloadUrl("https://evil.com/a.jar"));
+        assertFalse(GitHubUpdater.isAllowedDownloadUrl("https://github.com.evil.com/a.jar"));
+
+        Path sampleFile = tempDir.resolve("sample.jar");
+        byte[] content = "hello-jar".getBytes();
+        Files.write(sampleFile, content);
+        String actualHex = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content));
+        assertTrue(GitHubUpdater.verifySha256Digest(sampleFile, "sha256:" + actualHex));
+        assertFalse(GitHubUpdater.verifySha256Digest(sampleFile, "sha256:" + "0".repeat(64)));
+
+        Path currentJar = tempDir.resolve("current.jar");
+        Files.writeString(currentJar, "old");
+        GitHubUpdater updater = new GitHubUpdater(new UpdateStateStore(tempDir.resolve("data")), currentJar, "26.3", "0.1.0");
+        UpdateInfo untrusted = new UpdateInfo("v0.2.0", "v0.2.0", false, "", "", "a.jar", "https://evil.com/a.jar", 100);
+        UpdateResult.InstallResult installRes = updater.downloadAndReplaceAsync(new PluginConfig(), untrusted, UpdateChannel.RELEASE).join();
+        assertFalse(installRes.success());
+        assertTrue(installRes.message().contains("不受信任"));
     }
 }

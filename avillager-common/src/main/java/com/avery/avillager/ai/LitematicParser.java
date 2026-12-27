@@ -19,6 +19,7 @@ import java.util.Map;
 public final class LitematicParser {
 
     public static final int DEFAULT_MAX_BLOCKS = 50_000;
+    public static final long MAX_TOTAL_VOLUME = 500_000L;
 
     private record RelativeBlock(int x, int y, int z, Material material) {
     }
@@ -86,6 +87,7 @@ public final class LitematicParser {
         }
 
         List<RelativeBlock> relativeBlocks = new ArrayList<>();
+        long cumulativeVolume = 0L;
         int minX = Integer.MAX_VALUE;
         int minY = Integer.MAX_VALUE;
         int minZ = Integer.MAX_VALUE;
@@ -114,10 +116,32 @@ public final class LitematicParser {
             if (rawSizeX == 0 || rawSizeY == 0 || rawSizeZ == 0) {
                 continue;
             }
+            // 先檢查 Integer.MIN_VALUE，避免 Math.abs 發生有號整數溢位
+            if (rawSizeX == Integer.MIN_VALUE || rawSizeY == Integer.MIN_VALUE || rawSizeZ == Integer.MIN_VALUE) {
+                return new BlueprintTextParser.ParseResult(false, label, List.of(),
+                        ".litematic 藍圖 Region 尺寸異常（數值溢位）。");
+            }
 
             int sizeX = Math.abs(rawSizeX);
             int sizeY = Math.abs(rawSizeY);
             int sizeZ = Math.abs(rawSizeZ);
+            if (sizeX > MAX_TOTAL_VOLUME || sizeY > MAX_TOTAL_VOLUME || sizeZ > MAX_TOTAL_VOLUME) {
+                return new BlueprintTextParser.ParseResult(false, label, List.of(),
+                        ".litematic 藍圖 Region 尺寸超過體積上限（" + MAX_TOTAL_VOLUME + " 格）。");
+            }
+
+            long totalVolume;
+            try {
+                totalVolume = Math.multiplyExact(Math.multiplyExact((long) sizeX, (long) sizeY), (long) sizeZ);
+                cumulativeVolume = Math.addExact(cumulativeVolume, totalVolume);
+            } catch (ArithmeticException ex) {
+                return new BlueprintTextParser.ParseResult(false, label, List.of(),
+                        ".litematic 藍圖體積計算溢位，超過上限（" + MAX_TOTAL_VOLUME + " 格）。");
+            }
+            if (totalVolume > MAX_TOTAL_VOLUME || cumulativeVolume > MAX_TOTAL_VOLUME) {
+                return new BlueprintTextParser.ParseResult(false, label, List.of(),
+                        ".litematic 藍圖總體積超過上限（" + MAX_TOTAL_VOLUME + " 格），請縮小藍圖範圍。");
+            }
 
             // Litematica 的 Size 可為負數，需換算該 Region 的最小角落座標
             int baseX = (rawSizeX < 0) ? posX + rawSizeX + 1 : posX;
@@ -127,7 +151,6 @@ public final class LitematicParser {
             Material[] palette = resolvePalette(paletteList);
             int bitsPerEntry = Math.max(2, 32 - Integer.numberOfLeadingZeros(palette.length - 1));
             long mask = (1L << bitsPerEntry) - 1L;
-            long totalVolume = (long) sizeX * (long) sizeY * (long) sizeZ;
 
             for (long index = 0; index < totalVolume; index++) {
                 int paletteIndex = readPackedIndex(blockStates, index, bitsPerEntry, mask);

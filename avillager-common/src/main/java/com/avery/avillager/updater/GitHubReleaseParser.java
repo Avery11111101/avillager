@@ -64,6 +64,7 @@ public final class GitHubReleaseParser {
             String assetName = getString(matchedAsset, "name");
             String downloadUrl = getString(matchedAsset, "browser_download_url");
             long assetSize = getLong(matchedAsset, "size", -1L);
+            String digest = getString(matchedAsset, "digest").trim();
             if (tagName.isBlank() || assetName.isBlank() || downloadUrl.isBlank()) {
                 continue;
             }
@@ -75,7 +76,8 @@ public final class GitHubReleaseParser {
                     htmlUrl,
                     assetName,
                     downloadUrl,
-                    assetSize
+                    assetSize,
+                    digest
             );
         }
         return null;

@@ -95,6 +95,20 @@ class LanguageManagerTest {
     }
 
     @Test
+    void blocksPathTraversalAndFallsBackToDefault(@TempDir Path tempDir) throws IOException {
+        Files.writeString(tempDir.resolve("secret.yml"), "plugin:\n  ok: \"HACKED\"\n", StandardCharsets.UTF_8);
+        Map<String, String> resources = Map.of(
+                "lang/zh_TW.yml", "plugin:\n  ok: \"成功\"\n",
+                "lang/en_US.yml", "plugin:\n  ok: \"OK\"\n"
+        );
+        LanguageManager manager = new LanguageManager(tempDir, mapClassLoader(resources), null);
+        manager.reload("../secret");
+
+        assertEquals("zh_TW", manager.getActiveLanguage());
+        assertEquals("成功", manager.get("plugin.ok"));
+    }
+
+    @Test
     void bundledLanguageFilesHaveIdenticalKeys() throws IOException {
         Path zhPath = Path.of("..", "avillager-plugin", "src", "main", "resources", "lang", "zh_TW.yml");
         Path enPath = Path.of("..", "avillager-plugin", "src", "main", "resources", "lang", "en_US.yml");

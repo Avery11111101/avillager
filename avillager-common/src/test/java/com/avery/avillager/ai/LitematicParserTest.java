@@ -89,6 +89,52 @@ class LitematicParserTest {
         assertFalse(LitematicParser.parse(0, 64, 0, new byte[]{1, 2, 3, 4}, "bad.litematic").valid());
     }
 
+    @Test
+    void rejectsGzipBombOverDecompressedLimit() throws IOException {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(baos);
+             DataOutputStream out = new DataOutputStream(gzip)) {
+            out.writeByte(NbtReader.TAG_COMPOUND);
+            out.writeUTF("");
+            out.writeByte(NbtReader.TAG_BYTE_ARRAY);
+            out.writeUTF("Big");
+            // 寫入超過 32 MB 的位元組串流，驗證外層計數串流能於中途立即中斷
+            int totalBytes = 33 * 1024 * 1024;
+            out.writeInt(totalBytes);
+            byte[] chunk = new byte[65536];
+            for (int written = 0; written < totalBytes; written += chunk.length) {
+                out.write(chunk, 0, Math.min(chunk.length, totalBytes - written));
+            }
+            out.writeByte(NbtReader.TAG_END);
+        }
+        assertThrows(IOException.class, () -> NbtReader.readRootCompound(baos.toByteArray()));
+    }
+
+    @Test
+    void rejectsMinValueSizeAndExcessiveRegionVolume() throws IOException {
+        byte[] minValNbt = buildLitematic(
+                "溢位測試",
+                0, 0, 0,
+                Integer.MIN_VALUE, 2, 2,
+                List.of("minecraft:air", "minecraft:stone"),
+                new int[]{1}
+        );
+        BlueprintTextParser.ParseResult minResult = LitematicParser.parse(0, 64, 0, minValNbt, "min.litematic");
+        assertFalse(minResult.valid());
+        assertTrue(minResult.errorMessage().contains("溢位"));
+
+        byte[] hugeVolNbt = buildLitematic(
+                "超大體積測試",
+                0, 0, 0,
+                1000, 1000, 1,
+                List.of("minecraft:air", "minecraft:stone"),
+                new int[]{1}
+        );
+        BlueprintTextParser.ParseResult volResult = LitematicParser.parse(0, 64, 0, hugeVolNbt, "huge.litematic");
+        assertFalse(volResult.valid());
+        assertTrue(volResult.errorMessage().contains("上限"));
+    }
+
     private static byte[] buildLitematic(
             String name,
             int posX, int posY, int posZ,
