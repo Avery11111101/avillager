@@ -31,6 +31,7 @@ import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.inventory.InventoryHolder;
 
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * 處理控制面板、建築管理面板與隨從背包 GUI 的點擊與關閉存檔事件。
@@ -163,11 +164,17 @@ public class GuiListener implements Listener {
         }
     }
 
-    private void handleBuildManagerClick(Player player, java.util.UUID ownerUuid, BotInstance bot, int slot, boolean shiftClick) {
+    /**
+     * 二次驗證玩家是否具備操作指定擁有者／隨從管理介面的權限。
+     */
+    private boolean canManage(Player player, UUID ownerUuid, BotInstance bot) {
         boolean isOwner = player.getUniqueId().equals(ownerUuid);
-        boolean canManage = (bot != null) ? botManager.canAccess(player, bot)
+        return (bot != null) ? botManager.canAccess(player, bot)
                 : (isOwner || player.hasPermission(BotManager.ADMIN_PERMISSION));
-        if (!canManage) {
+    }
+
+    private void handleBuildManagerClick(Player player, UUID ownerUuid, BotInstance bot, int slot, boolean shiftClick) {
+        if (!canManage(player, ownerUuid, bot)) {
             player.closeInventory();
             player.sendMessage(Component.text("你沒有權限操作這個建築面板。", NamedTextColor.RED));
             return;
@@ -318,8 +325,13 @@ public class GuiListener implements Listener {
     }
 
     private void handleBuildProjectsClick(Player player, BuildProjectsGui gui, int slot, boolean shiftClick) {
-        java.util.UUID ownerUuid = gui.getOwnerUuid();
+        UUID ownerUuid = gui.getOwnerUuid();
         BotInstance bot = gui.getBot();
+        if (!canManage(player, ownerUuid, bot)) {
+            player.closeInventory();
+            player.sendMessage(Component.text("你沒有權限操作這個建築專案列表。", NamedTextColor.RED));
+            return;
+        }
         if (slot == BuildProjectsGui.SLOT_BACK) {
             BuildManagerGui.open(player, bot, botManager);
             return;
@@ -347,8 +359,13 @@ public class GuiListener implements Listener {
     }
 
     private void handleSelectionManagerClick(Player player, SelectionManagerGui gui, int slot, boolean shiftClick) {
-        java.util.UUID ownerUuid = gui.getOwnerUuid();
+        UUID ownerUuid = gui.getOwnerUuid();
         BotInstance bot = gui.getBot();
+        if (!canManage(player, ownerUuid, bot)) {
+            player.closeInventory();
+            player.sendMessage(Component.text("你沒有權限操作這個選區管理面板。", NamedTextColor.RED));
+            return;
+        }
         switch (slot) {
             case SelectionManagerGui.SLOT_POS1 -> {
                 Location loc = player.getLocation().getBlock().getLocation();
@@ -436,8 +453,13 @@ public class GuiListener implements Listener {
     }
 
     private void handleCoopDispatchClick(Player player, CoopDispatchGui gui, int slot) {
-        java.util.UUID ownerUuid = gui.getOwnerUuid();
+        UUID ownerUuid = gui.getOwnerUuid();
         BotInstance bot = gui.getBot();
+        if (!canManage(player, ownerUuid, bot)) {
+            player.closeInventory();
+            player.sendMessage(Component.text("你沒有權限操作這個協作派出面板。", NamedTextColor.RED));
+            return;
+        }
         CoopDispatchGui.TargetType targetType = gui.getTargetType();
 
         if (slot == CoopDispatchGui.SLOT_BACK) {

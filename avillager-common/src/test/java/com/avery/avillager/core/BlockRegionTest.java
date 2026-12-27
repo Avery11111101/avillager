@@ -7,6 +7,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class BlockRegionTest {
@@ -46,5 +47,18 @@ class BlockRegionTest {
         assertTrue(a.sameBounds(b));
         assertFalse(a.sameBounds(c));
         assertFalse(a.sameBounds(null));
+    }
+
+    @Test
+    void toTopDownCoordsRejectsRegionsExceedingMaxVolume() {
+        UUID worldId = UUID.randomUUID();
+        BlockRegion oversizedDefault = new BlockRegion(worldId, 0, 0, 0, 99, 9, 50); // 100 * 10 * 51 = 51,000
+        assertEquals(50_000L, BlockRegion.DEFAULT_MAX_VOLUME);
+        assertThrows(IllegalArgumentException.class, oversizedDefault::toTopDownCoords);
+
+        BlockRegion medium = new BlockRegion(worldId, 0, 0, 0, 4, 4, 3); // 5 * 5 * 4 = 100
+        assertEquals(100, medium.toTopDownCoords(100L).size());
+        assertThrows(IllegalArgumentException.class, () -> medium.toTopDownCoords(99L));
+        assertThrows(IllegalArgumentException.class, () -> medium.toTopDownCoords(0L));
     }
 }

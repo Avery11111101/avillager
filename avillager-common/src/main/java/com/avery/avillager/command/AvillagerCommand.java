@@ -352,6 +352,9 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                     player.sendMessage(Component.text("請先使用 /" + label + " pos1 與 /" + label + " pos2 設定同一世界的選區。", NamedTextColor.YELLOW));
                     return true;
                 }
+                if (isRegionTooLarge(player, region)) {
+                    return true;
+                }
                 Material filter = null;
                 if (args.length >= 2) {
                     filter = Material.matchMaterial(args[1]);
@@ -471,6 +474,9 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
         BlockRegion region = bot.getRegion();
         if (region == null) {
             player.sendMessage(Component.text("請先使用 /" + label + " pos1 與 /" + label + " pos2 設定同一世界的選區。", NamedTextColor.YELLOW));
+            return;
+        }
+        if (isRegionTooLarge(player, region)) {
             return;
         }
         bot.setTask(new FillAction(botManager.getConfig(), botManager.getAdapter(), botManager, region, material));
@@ -598,6 +604,9 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
                     player.sendMessage(Component.text("請先使用 /" + label + " pos1 與 /" + label + " pos2 設定同一世界的選區。", NamedTextColor.YELLOW));
                     return;
                 }
+                if (isRegionTooLarge(player, region)) {
+                    return;
+                }
                 bot.setTask(new MineAction(botManager.getConfig(), botManager.getAdapter(), botManager, region, parsed.material()));
                 String targetName = (parsed.material() == null) ? "全部方塊" : parsed.material().name();
                 player.sendMessage(Component.text("已執行 AI 指令：MINE " + targetName, NamedTextColor.GREEN));
@@ -606,6 +615,21 @@ public class AvillagerCommand implements CommandExecutor, TabCompleter {
             case HOUSE -> executeHouse(player, bot, parsed);
             default -> player.sendMessage(Component.text("未知的 AI 指令。", NamedTextColor.RED));
         }
+    }
+
+    /**
+     * 檢查選區體積是否超過預設上限，避免單次展開過大選區耗盡伺服器記憶體。
+     */
+    private boolean isRegionTooLarge(Player player, BlockRegion region) {
+        if (region.getVolume() > BlockRegion.DEFAULT_MAX_VOLUME) {
+            player.sendMessage(Component.text(
+                    "選區體積過大（" + region.getVolume() + " 格），超過單次上限 "
+                            + BlockRegion.DEFAULT_MAX_VOLUME + " 格，請縮小選區後再試。",
+                    NamedTextColor.RED
+            ));
+            return true;
+        }
+        return false;
     }
 
     private void handleSetPosition(Player player, BotInstance bot, boolean isPos1, String[] posArgs) {

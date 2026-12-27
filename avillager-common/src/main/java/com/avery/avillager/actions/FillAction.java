@@ -19,6 +19,7 @@ import org.bukkit.Material;
 import org.bukkit.SoundCategory;
 import org.bukkit.World;
 import org.bukkit.block.Block;
+import org.bukkit.block.TileState;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
@@ -56,6 +57,8 @@ public class FillAction implements BotTask {
     private int currentClaimedIndex = -1;
     private boolean warnedUnloadedChunk = false;
     private boolean warnedPermission = false;
+    private boolean warnedUnbreakable = false;
+    private boolean warnedTileState = false;
 
     /**
      * 建構子 1：選區填充模式（由下往上填滿指定材質）。
@@ -143,6 +146,8 @@ public class FillAction implements BotTask {
         this.losBlockedTicks = 0;
         this.warnedUnloadedChunk = false;
         this.warnedPermission = false;
+        this.warnedUnbreakable = false;
+        this.warnedTileState = false;
     }
 
     @Override
@@ -255,13 +260,25 @@ public class FillAction implements BotTask {
         }
 
         if (material.isAir()) {
+            Material oldType = block.getType();
+            // 禁止透過 fill air 瞬間破壞基岩、終界傳送門框架、指令方塊等不可破壞方塊
+            if (oldType.getHardness() < 0.0f) {
+                warnUnbreakable(owner);
+                skipCurrentBlock(bot);
+                return;
+            }
+            // 生存模式下禁止透過 fill air 直接清除容器或方塊實體，避免遺失物品與繞過挖掘時間
+            if (bot.getMode() == BotMode.SURVIVAL && block.getState() instanceof TileState) {
+                warnTileState(owner);
+                skipCurrentBlock(bot);
+                return;
+            }
             if (!prot.canBreak(owner, block)) {
                 warnNoPermission(owner);
                 skipCurrentBlock(bot);
                 return;
             }
             BlockData oldData = block.getBlockData();
-            Material oldType = block.getType();
             block.setType(Material.AIR, true);
             cp.logRemoval(owner.getName(), block.getLocation(), oldType, oldData);
             villager.swingMainHand();
@@ -523,6 +540,20 @@ public class FillAction implements BotTask {
         if (!warnedPermission) {
             owner.sendMessage(Component.text("偵測到無領地或世界保護權限，隨從將跳過受保護的方塊。", NamedTextColor.RED));
             warnedPermission = true;
+        }
+    }
+
+    private void warnUnbreakable(Player owner) {
+        if (!warnedUnbreakable) {
+            owner.sendMessage(Component.text("偵測到不可破壞的方塊（如基岩或指令方塊），隨從已自動略過。", NamedTextColor.RED));
+            warnedUnbreakable = true;
+        }
+    }
+
+    private void warnTileState(Player owner) {
+        if (!warnedTileState) {
+            owner.sendMessage(Component.text("生存模式下禁止透過 fill air 清除容器或方塊實體，隨從已自動略過。", NamedTextColor.RED));
+            warnedTileState = true;
         }
     }
 
