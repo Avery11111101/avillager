@@ -64,4 +64,16 @@ class VillagerMoverTest {
         // 冷卻期間不重複觸發
         assertFalse(VillagerMover.shouldEscalateToFallback(3, 20, 30, 1));
     }
+
+    @Test
+    void canUseAsScaffoldProtectsRequiredBuildMaterials() {
+        assertFalse(VillagerMover.canUseAsScaffold(0, 0));
+        // 非建材（需求 0）可直接使用
+        assertTrue(VillagerMover.canUseAsScaffold(1, 0));
+        // 數量不足或剛好等於需求量時，不可拿建材墊腳
+        assertFalse(VillagerMover.canUseAsScaffold(10, 20));
+        assertFalse(VillagerMover.canUseAsScaffold(10, 10));
+        // 有多餘的數量時才允許拿來墊腳
+        assertTrue(VillagerMover.canUseAsScaffold(11, 10));
+    }
 }

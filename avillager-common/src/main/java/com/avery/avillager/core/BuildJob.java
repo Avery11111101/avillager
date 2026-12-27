@@ -456,6 +456,28 @@ public class BuildJob {
     }
 
     /**
+     * 計算目前尚未施工完成的藍圖所需建材總量（材質已正規化為對應背包物品）。
+     */
+    public Map<Material, Integer> getRemainingRequiredMaterials() {
+        Map<Material, Integer> remainingNeeded = new LinkedHashMap<>();
+        if (completed) {
+            return remainingNeeded;
+        }
+        for (int i = index; i < plan.size(); i++) {
+            if (resolvedIndices.get(i)) {
+                continue;
+            }
+            Material mat = plan.get(i).material();
+            if (mat == null || mat == Material.AIR || mat == Material.CAVE_AIR || mat == Material.VOID_AIR) {
+                continue;
+            }
+            Material invMat = InventoryHelper.toInventoryMaterial(mat);
+            remainingNeeded.merge(invMat, 1, Integer::sum);
+        }
+        return remainingNeeded;
+    }
+
+    /**
      * 計算尚需但隨從背包不足的所有建材清單（回傳材質 → 缺少數量）。
      */
     public Map<Material, Integer> calculateMissingMaterials(World world, ItemStack[] inventory) {
